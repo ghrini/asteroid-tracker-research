@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asteroid-tracker-agent"
+version = "0.1.0"
+description = "Agentic AI for triaging and reporting moving objects / near-Earth asteroids"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "agno>=3.1,<4",
+    "google-genai",
+    "astropy",
+    "astroquery>=0.4.10",
+    "numpy",
+    "pandas",
+    "matplotlib",
+    "requests",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+# Legacy ZTF metadata/download wrapper. Not needed for public data (see ztf_interface.py).
+ztfquery = ["ztfquery"]
+# Deferred: orbit fitting. adam-fo needs Linux/macOS (Docker or WSL2) plus a separate
+# `build-fo` compile step; it does not install on native Windows.
+orbit = ["adam-fo @ git+https://github.com/B612-Asteroid-Institute/adam_fo.git"]
+# Deferred: not used since DeepStreaks was dropped as a pipeline component.
+vision = ["tensorflow", "scikit-image"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# Broad excepts are deliberate around network I/O; prompt lists use multi-line strings.
+ignore = ["BLE001", "ISC004"]

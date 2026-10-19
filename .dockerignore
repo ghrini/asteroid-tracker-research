@@ -1,0 +1,13 @@
+.git
+.venv
+.env
+__pycache__
+*.pyc
+.ipynb_checkpoints
+.pytest_cache
+.ruff_cache
+data
+output
+runs
+*.fits
+*.fits.fz

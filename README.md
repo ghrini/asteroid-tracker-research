@@ -1,0 +1,85 @@
+# Asteroid Tracker Agent
+
+Research project: does an LLM agent layer help **triage and report moving-object / near-Earth-asteroid candidates** better than a plain pipeline, and how reliable and safe is it? The plan is to evaluate on replayed ZTF data and a simulated telescope first; a real telescope is future work.
+
+**Status (Phase 0):** the data-access layer works and is tested. There is no detector, linker or evaluation yet. See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
+
+## Quickstart (no Docker needed)
+
+Requires Python 3.11 or 3.12.
+
+```bash
+python -m venv .venv
+# Windows:  .venv\Scripts\activate        macOS/Linux:  source .venv/bin/activate
+pip install -e ".[dev]"
+pytest                    # offline tests, no network, no API keys
+pytest --run-live         # also hit the real IRSA / JPL services (a few seconds)
+ruff check src tests scripts
+```
+
+Only the LLM agents need a key. Copy `.env.example` to `.env` and set `GOOGLE_API_KEY` for those. **No IRSA login is needed**: public ZTF data is read anonymously and no password is stored.
+
+## Scripts
+
+```bash
+# Which ZTF exposures actually covered an asteroid? (IRSA Moving Object Search Tool)
+python scripts/query_ztf.py --target Ceres --lookback 60 --max 5 --verbose
+
+# Download a small server-side cutout (157 arcsec) instead of a ~38 MB frame
+python scripts/query_ztf.py --target Ceres --lookback 60 --max 5 --cutout 157 --download 0
+
+# Generic recent public survey images
+python scripts/query_ztf.py --recent --lookback 30 --seeing 2.5 --max 10
+
+# View / save downloaded FITS (plain .fits and compressed .fits.fz)
+python scripts/view_fits.py --list
+python scripts/view_fits.py --all
+
+# LLM archive agent (needs GOOGLE_API_KEY)
+python scripts/run_archive_agent.py --prompt "Find images of Ceres from the last 90 days"
+
+# Snapshot JPL Scout + the MPC NEO Confirmation Page (neither keeps public history).
+# Run on a schedule to build the history the latency experiments need.
+python scripts/log_scout_snapshot.py
+```
+
+## Things to know
+
+- **Public ZTF images lag by about 60 days** (`ipac_pub_date = obsdate + 60 days`). "Recent" means "most recent public". Anything real-time must come from the ZTF alert stream, not IRSA images.
+- **Moving targets need MOST.** Searching around an asteroid's position today finds empty sky in older images (Ceres moves about 29 degrees in 90 days). `query_target_data` uses IRSA MOST, which returns only exposures that covered the object. Names must be unambiguous; the code resolves them to designations through JPL SBDB ("Ceres" becomes "1").
+- Rows are per CCD quadrant (about 58 per exposure), not per exposure.
+- **Model IDs** live in `src/asteroid_tracker_agent/config.py` and can be overridden with `ASTEROID_AGENT_MODEL`. Google retires IDs often; verify with the API's model-list call before changing them. The default (`gemini-3.8-flash`) has not been called from this repository yet.
+- **Orbit fitting (Find_Orb / `adam-fo`) is deferred.** It does not install on native Windows, needs Linux/macOS or WSL2, and needs a separate `build-fo` compile; Find_Orb's licence forbids commercial use without permission. Install with `pip install -e ".[orbit]"` only when that step is brought back into scope.
+- NEOCP data are for personal use. Snapshots are written under `data/` (gitignored); do not redistribute them.
+
+## Docker (optional)
+
+The Docker image runs the same tests (`docker compose up --build`); it is not required for development. The orbit step is intentionally not in the image yet (see above).
+
+## Project structure
+
+```
+src/asteroid_tracker_agent/
+  config.py                 # model IDs, paths, IRSA constants
+  interfaces/               # plain Python wrappers, no LLM
+    ztf_interface.py        # ZTF/IRSA queries (MOST, IBE) and downloads
+    snapshots.py            # Scout + NEOCP snapshots
+  agents/archive_agent.py   # Agno agent that uses the interfaces as tools
+  utils/
+    fits_viewer.py          # FITS visualisation (.fits and .fits.fz)
+    runs.py                 # run records: config, seed, git commit, versions
+scripts/                    # command-line entry points
+tests/                      # pytest suite (offline by default)
+trials_agent/               # throwaway experiments, incl. replay_prototype.py
+docs/                       # plans, phases, literature review
+runs/                       # experiment outputs (gitignored)
+data/                       # downloads and snapshots (gitignored)
+```
+
+## Reproducibility convention
+
+Every experiment starts with `asteroid_tracker_agent.utils.runs.new_run(...)`, which writes `runs/<UTC timestamp>_<name>/run.json` with the configuration, random seed, exact LLM model ID, git commit (and whether the tree was dirty), and Python/package versions.
+
+## License
+
+Not chosen yet (add a `LICENSE` file before publishing).

@@ -1,0 +1,12 @@
+services:
+  asteroid-agent:
+    build: .
+    volumes:
+      - .:/app
+      # Keep host and container environments from clashing
+      - /app/.venv
+      - /app/src/asteroid_tracker_agent.egg-info
+    env_file:
+      - path: .env
+        required: false   # tests and non-LLM scripts work without it
+    command: tail -f /dev/null  # Keep the container running for interactive use
