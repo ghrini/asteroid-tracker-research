@@ -41,6 +41,14 @@ python scripts/run_archive_agent.py --prompt "Find images of Ceres from the last
 # Snapshot JPL Scout + the MPC NEO Confirmation Page (neither keeps public history).
 # Run on a schedule to build the history the latency experiments need.
 python scripts/log_scout_snapshot.py
+
+# Replay data (see docs/PHASE1_SPIKE_REPORT.md)
+python scripts/build_alert_table.py --list                       # newest ZTF alert nights and sizes
+python scripts/build_alert_table.py --night 20260929 20260930    # download + parse (2-11 GB per night)
+python scripts/build_manifest.py                                 # data/manifest.json with hashes
+python scripts/spot_check_truth.py --night 20261017 --n 50       # verify known-object labels vs JPL
+python scripts/build_injection.py --per-cell 10                  # synthetic movers into the alert stream
+python scripts/calibrate_injection.py                            # injection efficiency vs real asteroids
 ```
 
 ## Things to know
@@ -61,6 +69,11 @@ The Docker image runs the same tests (`docker compose up --build`); it is not re
 ```
 src/asteroid_tracker_agent/
   config.py                 # model IDs, paths, IRSA constants
+  data/                     # replay data layer, no LLM
+    alerts.py               # ZTF alert archive: list, resumable download, parse to Parquet
+    truth.py                # known-object labels checked against JPL Horizons
+    window.py               # the 10-night window, splits, truth classes, manifest
+    injection.py            # synthetic movers injected into the alert stream
   interfaces/               # plain Python wrappers, no LLM
     ztf_interface.py        # ZTF/IRSA queries (MOST, IBE) and downloads
     snapshots.py            # Scout + NEOCP snapshots
