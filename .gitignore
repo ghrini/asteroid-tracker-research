@@ -40,10 +40,10 @@ venv.bak/
 docker-compose.override.yml
 
 # Data and run outputs (never commit; MPC/NEOCP data are not redistributable)
-data/
-output/
-runs/
-test_data/
+/data/
+/output/
+/runs/
+/test_data/
 *.fits
 *.fits.fz
 

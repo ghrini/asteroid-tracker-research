@@ -93,4 +93,4 @@ Done: repo fixed and tested (target search uses IRSA MOST, verified live on Cere
 
 **Draft contribution sentence (for your approval):** an integrated LLM multi-agent loop for moving-object triage, vetting and reporting, evaluated against a deterministic baseline on replayed ZTF data with measured reliability, latency and cost, and validated against a simulated telescope with injected faults.
 
-Next: Phase 1 (data and ground truth).
+Next: Phase 1 (data and ground truth). **Spike done (2026-10-19):** one night parsed (40,723 alerts), answer key verified for numbered asteroids (50/50 within 0.65 arcsec of JPL); details in [PHASE1_SPIKE_REPORT.md](PHASE1_SPIKE_REPORT.md).

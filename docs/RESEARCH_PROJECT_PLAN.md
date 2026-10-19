@@ -66,6 +66,8 @@ Stretch only: RQ4 generalisation (NEO-Bench spot check).
 - **Gate G0 (end of week 2):** if a system already does the integrated triage-and-report loop, change the contribution to "benchmark + reliability/latency measurements" (same experiments, different framing).
 
 ### WP2 - Data and ground truth (weeks 2-5)
+
+> **Phase 1 spike done 2026-10-19** (see [PHASE1_SPIKE_REPORT.md](PHASE1_SPIKE_REPORT.md)): one night (2026-10-17) downloaded and parsed; known-object labels verified against JPL Horizons. **Numbered asteroids: 50/50 within 0.65 arcsec** (median 0.24"); provisional designations are unreliable and are excluded from the answer key. Completeness denominator, multi-night window, contaminant labels, splits and injection set remain.
 - [ ] **Constraint found by the feasibility review:** public IRSA images lag observation by about 59 days (ZTF's 60-day sliding window), so IRSA data cannot support anything "real-time"; the replay is built from the public alert archive, and IRSA images are used only for older cutouts/truth checks.
 - [ ] Choose a **7-10 night replay window** of ZTF public alerts (nightly files ~0.7-9 GB; budget ~50-100 GB) and download by script.
 - [ ] Truth table: known asteroids per alert/exposure via SkyBoT / MPCORB / Horizons (name, H, rate, predicted mag); NEOs flagged. Define the **findable set** (explicit denominator).

@@ -17,6 +17,8 @@ dependencies = [
     "pandas",
     "matplotlib",
     "requests",
+    "fastavro",
+    "pyarrow",
 ]
 
 [project.optional-dependencies]
