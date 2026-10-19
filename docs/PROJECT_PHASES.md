@@ -84,9 +84,8 @@ Phase 5  Writing + release          weeks 9-13              #####
 - **Phase 9 - Wider tests:** Rubin alerts, other sites, THOR / HelioLinC3D baselines, orbit fitting.
 
 ## Where you are now (2026-10-19)
-**Phase 0 is complete except two items.** First commit made (author Ghrinisai Jella, local only; nothing pushed).
-1. A license (none chosen yet).
-2. A real Gemini API call to confirm the default model ID (`gemini-3.8-flash` is unverified).
+**Phase 0 is complete except one item, deferred by choice.** First commit made (author Ghrinisai Jella, local only; nothing pushed). MIT license added.
+1. A real Gemini API call to confirm the default model ID (`gemini-3.8-flash` is unverified). Do this before the first agent experiment (Phase 3 at the latest).
 
 Done: repo fixed and tested (target search uses IRSA MOST, verified live on Ceres), dependencies declared, model IDs in a settings file, FITS viewer handles `.fits.fz`, run-record helper, CI workflow written (not yet run on GitHub), competitors read, and **the NEOCP/Scout snapshot logger is scheduled** (Windows Task Scheduler task `AsteroidTracker-NEOCP-Snapshot`, every 15 minutes, log at `data/snapshots/snapshot_log.txt`; about 80 MB/month). To stop it: `Unregister-ScheduledTask -TaskName "AsteroidTracker-NEOCP-Snapshot" -Confirm:$false`.
 

@@ -56,7 +56,7 @@ Stretch only: RQ4 generalisation (NEO-Bench spot check).
 - [x] Teach the FITS viewer about `.fits.fz` difference images (data in extension 1); stop persisting IRSA credentials (public data needs no login; the library stores the password base64-encoded in `~/.ztfquery` on every call).
 - [x] Mocked tests for the ZTF/Horizons interfaces; basic CI; `.env` in `.dockerignore`.
 - [x] `runs/<id>/` convention: config, git hash, seed, data manifest, results.
-- **X:** fresh clone builds, tests pass. **Met 2026-10-18** (fresh venv: 28 offline tests pass, 30 with live tests; ruff clean; `pip check` clean). Snapshot logger scheduled 2026-10-19 (Task Scheduler, every 15 min). First commit made (local only). Not yet done: LICENSE (your choice), first CI run on GitHub, real Gemini call to confirm the model ID.
+- **X:** fresh clone builds, tests pass. **Met 2026-10-18** (fresh venv: 28 offline tests pass, 30 with live tests; ruff clean; `pip check` clean). Snapshot logger scheduled 2026-10-19 (Task Scheduler, every 15 min). First commit made (local only). MIT license added. Not yet done: first CI run on GitHub; real Gemini call to confirm the model ID (deferred; needed before Phase 3 agent experiments).
 
 ### WP1 - Novelty gate (weeks 1-2, then monthly checks)
 - [ ] Read in full: "LLMs in the Loop", Velkei et al. 2026, Lesedi (Ngwane 2025), StarWhisper v3 *(background agent resolving)*.

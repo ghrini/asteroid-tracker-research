@@ -82,4 +82,4 @@ Every experiment starts with `asteroid_tracker_agent.utils.runs.new_run(...)`, w
 
 ## License
 
-Not chosen yet (add a `LICENSE` file before publishing).
+MIT, see [LICENSE](LICENSE). The core dependencies are permissive. The optional `orbit` extra (`adam-fo`, `adam-assist`, REBOUND) and Find_Orb itself are GPL, and Find_Orb additionally forbids commercial use without written permission; check those licences before distributing anything that bundles them.
