@@ -19,6 +19,7 @@ dependencies = [
     "requests",
     "fastavro",
     "pyarrow",
+    "scipy",
 ]
 
 [project.optional-dependencies]

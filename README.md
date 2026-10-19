@@ -49,6 +49,12 @@ python scripts/build_manifest.py                                 # data/manifest
 python scripts/spot_check_truth.py --night 20261017 --n 50       # verify known-object labels vs JPL
 python scripts/build_injection.py --per-cell 10                  # synthetic movers into the alert stream
 python scripts/calibrate_injection.py                            # injection efficiency vs real asteroids
+
+# Blind baseline (see docs/PHASE2_BASELINE_REPORT.md)
+python scripts/run_baseline.py --split tune                      # candidates + tracklets, scored on truth
+python scripts/run_baseline.py --split test --preset wide        # frozen parameters; use test sparingly
+python scripts/tune_baseline.py                                  # one-at-a-time sweep, tune nights only
+python scripts/run_injection_eval.py --per-cell 100 --preset wide   # recall vs speed/brightness (E2)
 ```
 
 ## Things to know
@@ -74,6 +80,11 @@ src/asteroid_tracker_agent/
     truth.py                # known-object labels checked against JPL Horizons
     window.py               # the 10-night window, splits, truth classes, manifest
     injection.py            # synthetic movers injected into the alert stream
+  pipeline/                 # deterministic baseline, no LLM; stages see only blinded data
+    blind.py                # hides label columns; assert_blind in every stage
+    candidates.py           # which alerts could be movers
+    tracklets.py            # within-night linking (narrow / wide presets)
+  eval/tracklet_metrics.py  # the only code that reads truth labels
   interfaces/               # plain Python wrappers, no LLM
     ztf_interface.py        # ZTF/IRSA queries (MOST, IBE) and downloads
     snapshots.py            # Scout + NEOCP snapshots

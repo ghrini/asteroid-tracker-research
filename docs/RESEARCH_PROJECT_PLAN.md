@@ -77,7 +77,9 @@ Stretch only: RQ4 generalisation (NEO-Bench spot check).
 - [x] Start **logging JPL Scout / NEOCP snapshots on a schedule now** (no history exists). *(running since 2026-10-19)*
 - **X:** truth table spot-checked on 50 random objects; one command rebuilds data from manifest.
 
-### WP3 - Baseline pipeline from existing tools (weeks 3-6)
+### WP3 - Baseline pipeline (status 2026-10-19)
+> **Part 1 done** (see [PHASE2_BASELINE_REPORT.md](PHASE2_BASELINE_REPORT.md)): blind candidate selection and within-night linking with two presets; test-night result 97.6% object recall / 98.3% purity (narrow); injection recall by speed 98.7% / 57.7% / 0% (narrow) vs 98.7% / 93.4% / 65.7% (wide) at 0.2 / 1 / 3 deg/day. **Open:** multi-night linking, latency harness, catalog known-object matching, ADES writer (test endpoint only), Fink-FAT comparison, orbit step (deferred). The original task list below is kept for reference.
+
 - [ ] Candidates from alert stream (`ssdistnr/ssnamenr/ssmagnr`, `rb/drb`); known-object matching with explicit radius/magnitude tolerance.
 - [ ] Satellite/artefact rejection (Fink tracklet service, bogus scores).
 - [ ] Tracklet linking via **Fink-FAT** (pip) as the one linking baseline.
