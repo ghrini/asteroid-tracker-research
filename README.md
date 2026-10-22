@@ -17,7 +17,7 @@ pytest --run-live         # also hit the real IRSA / JPL services (a few seconds
 ruff check src tests scripts
 ```
 
-Only the LLM agents need a key. Copy `.env.example` to `.env` and set `GOOGLE_API_KEY` for those. **No IRSA login is needed**: public ZTF data is read anonymously and no password is stored.
+Only the LLM agents need a key. Copy `.env.example` to `.env` and set `GOOGLE_API_KEY` for those (`.env` is gitignored and is loaded automatically by `asteroid_tracker_agent.config`; variables already set in the environment win). **No IRSA login is needed**: public ZTF data is read anonymously and no password is stored.
 
 ## Scripts
 
@@ -55,6 +55,9 @@ python scripts/run_baseline.py --split tune                      # candidates + 
 python scripts/run_baseline.py --split test --preset wide        # frozen parameters; use test sparingly
 python scripts/tune_baseline.py                                  # one-at-a-time sweep, tune nights only
 python scripts/run_injection_eval.py --per-cell 100 --preset wide   # recall vs speed/brightness (E2)
+python scripts/run_multinight.py --split tune                    # two-night linking, scored
+python scripts/tune_multinight.py                                # sweep its tolerances (tune blocks)
+python scripts/run_replay.py --night 20260929 --update-minutes 1 # stream a night, measure latency
 ```
 
 ## Things to know
@@ -62,7 +65,7 @@ python scripts/run_injection_eval.py --per-cell 100 --preset wide   # recall vs 
 - **Public ZTF images lag by about 60 days** (`ipac_pub_date = obsdate + 60 days`). "Recent" means "most recent public". Anything real-time must come from the ZTF alert stream, not IRSA images.
 - **Moving targets need MOST.** Searching around an asteroid's position today finds empty sky in older images (Ceres moves about 29 degrees in 90 days). `query_target_data` uses IRSA MOST, which returns only exposures that covered the object. Names must be unambiguous; the code resolves them to designations through JPL SBDB ("Ceres" becomes "1").
 - Rows are per CCD quadrant (about 58 per exposure), not per exposure.
-- **Model IDs** live in `src/asteroid_tracker_agent/config.py` and can be overridden with `ASTEROID_AGENT_MODEL`. Google retires IDs often; verify with the API's model-list call before changing them. The default (`gemini-3.8-flash`) has not been called from this repository yet.
+- **Model IDs** live in `src/asteroid_tracker_agent/config.py` and can be overridden with `ASTEROID_AGENT_MODEL`. Google retires IDs often; verify with the API's model-list call before changing them. Verified 2026-10-21 with a real key: `gemini-3.8-flash` and `gemini-3.5-flash-lite` exist and `gemini-3.8-flash` drove the archive agent end to end; `gemini-2.0-flash` is gone.
 - **Orbit fitting (Find_Orb / `adam-fo`) is deferred.** It does not install on native Windows, needs Linux/macOS or WSL2, and needs a separate `build-fo` compile; Find_Orb's licence forbids commercial use without permission. Install with `pip install -e ".[orbit]"` only when that step is brought back into scope.
 - NEOCP data are for personal use. Snapshots are written under `data/` (gitignored); do not redistribute them.
 
@@ -84,7 +87,12 @@ src/asteroid_tracker_agent/
     blind.py                # hides label columns; assert_blind in every stage
     candidates.py           # which alerts could be movers
     tracklets.py            # within-night linking (narrow / wide presets)
-  eval/tracklet_metrics.py  # the only code that reads truth labels
+    multinight.py           # two-night linking by straight-line extrapolation
+    replay.py               # stream a night in time order, measure latency
+    ades.py                 # ADES (MPC) PSV writer + local format checker; submits nothing
+  eval/                     # the only code that reads truth labels
+    tracklet_metrics.py     # within-night scoring
+    multinight_metrics.py   # two-night scoring
   interfaces/               # plain Python wrappers, no LLM
     ztf_interface.py        # ZTF/IRSA queries (MOST, IBE) and downloads
     snapshots.py            # Scout + NEOCP snapshots

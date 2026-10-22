@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -115,20 +116,32 @@ class ZTFInterface:
         self._last_rows = rows
         return rows
 
-    def _resolve_designation(self, target_name: str) -> str:
+    def _resolve_designation(self, target_name: str, attempts: int = 3,
+                             pause_s: float = 1.0) -> str:
         """Name -> unambiguous designation via JPL SBDB ("Ceres" -> "1").
 
-        MOST rejects ambiguous names such as "Ceres" or "Vesta" with HTTP 400.
+        MOST rejects ambiguous names such as "Ceres" or "Vesta" with HTTP 400. SBDB occasionally
+        answers without an object (transient errors, rate limits), so an empty answer is retried;
+        if it still fails, the error carries SBDB's own message.
         """
-        resp = self.http.get(config.SBDB_API, params={"sstr": target_name}, timeout=30)
-        data = resp.json()
-        obj = data.get("object")
-        if obj and obj.get("des"):
-            return str(obj["des"])
-        if data.get("list"):
-            options = ", ".join(str(m.get("name")) for m in data["list"][:5])
-            raise ValueError(f"Ambiguous target {target_name!r}; candidates: {options}")
-        raise ValueError(f"Could not resolve target {target_name!r} in JPL SBDB")
+        last_msg = ""
+        for attempt in range(attempts):
+            resp = self.http.get(config.SBDB_API, params={"sstr": target_name}, timeout=30)
+            status = getattr(resp, "status_code", 200)
+            try:
+                data = resp.json() or {}
+            except ValueError:
+                data = {}
+            obj = data.get("object")
+            if obj and obj.get("des"):
+                return str(obj["des"])
+            if data.get("list"):
+                options = ", ".join(str(m.get("name")) for m in data["list"][:5])
+                raise ValueError(f"Ambiguous target {target_name!r}; candidates: {options}")
+            last_msg = str(data.get("message") or f"HTTP {status}, no object in the answer")
+            if attempt < attempts - 1 and pause_s:
+                time.sleep(pause_s * (attempt + 1))
+        raise ValueError(f"Could not resolve target {target_name!r} in JPL SBDB: {last_msg}")
 
     def query_target_data(self, target_name: str, lookback_days: float = 30.0,
                           max_results: int = 100,

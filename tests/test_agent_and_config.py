@@ -31,3 +31,38 @@ def test_download_tool_never_asks_llm_for_raw_rows(tmp_path, monkeypatch):
     tool = next(t for t in agent.tools if getattr(t, "name", "") == "download_selected_images")
     params = tool.parameters.get("properties", {})
     assert "rows" not in params and "file_indices" in params
+
+
+def test_load_env_file_parses_quotes_comments_and_never_overrides(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text('# comment\n\nA_TEST_KEY="quoted value"\nexport B_TEST_KEY=plain\n'
+                   "C_TEST_KEY='single'\nEXISTING_TEST_KEY=from_file\nnot a pair\n", encoding="utf-8")
+    for name in ("A_TEST_KEY", "B_TEST_KEY", "C_TEST_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("EXISTING_TEST_KEY", "from_env")
+    names = config.load_env_file(env)
+    assert sorted(names) == ["A_TEST_KEY", "B_TEST_KEY", "C_TEST_KEY"]
+    import os
+    assert os.environ["A_TEST_KEY"] == "quoted value" and os.environ["B_TEST_KEY"] == "plain"
+    assert os.environ["C_TEST_KEY"] == "single"
+    assert os.environ["EXISTING_TEST_KEY"] == "from_env"  # existing environment wins
+    for name in ("A_TEST_KEY", "B_TEST_KEY", "C_TEST_KEY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_load_env_file_missing_file_is_fine(tmp_path):
+    assert config.load_env_file(tmp_path / "nope.env") == []
+
+
+def test_agent_tools_return_errors_instead_of_raising(tmp_path, monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "dummy-key-for-construction-only")
+    from asteroid_tracker_agent.agents import ArchiveAgent
+
+    class Broken(ZTFInterface):
+        def query_target_data(self, *a, **k):
+            raise ValueError("Could not resolve target 'x'")
+
+    agent = ArchiveAgent(ztf_interface=Broken(data_dir=tmp_path))
+    tool = next(t for t in agent.tools if getattr(t, "name", "") == "query_target_data")
+    out = tool.entrypoint(target_name="x")
+    assert out == [{"error": "ValueError: Could not resolve target 'x'"}]

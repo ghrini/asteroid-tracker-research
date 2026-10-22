@@ -10,6 +10,7 @@ Design choices:
 - The model ID comes from asteroid_tracker_agent.config (override with ASTEROID_AGENT_MODEL).
 """
 
+import requests
 from agno.agent import Agent
 from agno.models.google import Gemini
 from agno.tools import tool
@@ -61,6 +62,14 @@ class ArchiveAgent(Agent):
             markdown=True,
         )
 
+    @staticmethod
+    def _guarded(fn):
+        """Run a tool body; return a readable error the model can act on instead of raising."""
+        try:
+            return fn()
+        except (ValueError, KeyError, requests.RequestException) as exc:
+            return [{"error": f"{type(exc).__name__}: {exc}"}]
+
     def _query_recent_data_tool(self):
         @tool(
             name="query_recent_data",
@@ -68,8 +77,8 @@ class ArchiveAgent(Agent):
                         "Returns a compact numbered summary."
         )
         def _t(lookback_days: float, seeing_limit: float, max_results: int) -> list[dict]:
-            rows = self.ztf.query_recent_data(lookback_days, seeing_limit, max_results)
-            return self.ztf.summarize_rows(rows)
+            return self._guarded(lambda: self.ztf.summarize_rows(
+                self.ztf.query_recent_data(lookback_days, seeing_limit, max_results)))
         return _t
 
     def _query_target_data_tool(self):
@@ -80,8 +89,8 @@ class ArchiveAgent(Agent):
                         "Returns a compact numbered summary."
         )
         def _t(target_name: str, lookback_days: float = 30.0, max_results: int = 100) -> list[dict]:
-            rows = self.ztf.query_target_data(target_name, lookback_days, max_results)
-            return self.ztf.summarize_rows(rows)
+            return self._guarded(lambda: self.ztf.summarize_rows(
+                self.ztf.query_target_data(target_name, lookback_days, max_results)))
         return _t
 
     def _get_last_rows_tool(self):
@@ -104,8 +113,8 @@ class ArchiveAgent(Agent):
             cutout_arcsec: float | None = None,
         ) -> list[str]:
             suffix = "scimrefdiffimg.fits.fz" if product == "difference" else "sciimg.fits"
-            return self.ztf.download_selected_images(
+            return self._guarded(lambda: self.ztf.download_selected_images(
                 self.ztf.get_last_rows(), file_indices or [0],
                 suffix=suffix, cutout_arcsec=cutout_arcsec,
-            )
+            ))
         return _t

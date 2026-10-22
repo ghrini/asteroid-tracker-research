@@ -28,6 +28,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from asteroid_tracker_agent.utils.geometry import move_on_sphere
+
 EXPOSURE_S = 30.0
 SYN_CANDID_BASE = 9_000_000_000_000_000_000
 DEFAULT_RATES = (0.2, 1.0, 3.0)          # deg/day: slow main belt, typical, fast near-Earth
@@ -39,17 +41,6 @@ BLOCKS = [("20260929", "20260930"), ("20261001", "20261002"), ("20261003", "2026
 
 
 # ----------------------------------------------------------------------------- geometry
-def move_on_sphere(ra0, dec0, pa_deg, dist_deg):
-    """Destination after moving `dist_deg` along position angle `pa_deg` (east of north)."""
-    ra0, dec0, pa, d = map(np.radians, (np.asarray(ra0, float), np.asarray(dec0, float),
-                                        np.asarray(pa_deg, float), np.asarray(dist_deg, float)))
-    sin_dec = np.sin(dec0) * np.cos(d) + np.cos(dec0) * np.sin(d) * np.cos(pa)
-    dec1 = np.arcsin(np.clip(sin_dec, -1, 1))
-    ra1 = ra0 + np.arctan2(np.sin(pa) * np.sin(d) * np.cos(dec0),
-                           np.cos(d) - np.sin(dec0) * sin_dec)
-    return np.degrees(ra1) % 360.0, np.degrees(dec1)
-
-
 def trail_loss_mag(rate_deg_day, fwhm_arcsec, exposure_s: float = EXPOSURE_S):
     """Approximate peak-flux loss (mag) from trailing; an assumption, see module docstring."""
     length = np.asarray(rate_deg_day, float) * 3600.0 / 86400.0 * exposure_s
