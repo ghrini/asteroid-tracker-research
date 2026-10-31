@@ -1,0 +1,306 @@
+"""A simulated telescope with injectable faults (the only backend used in the experiments).
+
+What is modelled: slew time, a horizon limit, mount pointing error, tracking in the sky frame (so a
+moving target needs matching rates), exposure and readout time, weather/roof interlocks, and five
+fault types. What is NOT modelled: images, focus, dome mechanics, wind shake, atmospheric
+refraction, real mount dynamics, real network behaviour. Results from this simulator support
+claims about the safety *logic*, not about real hardware.
+
+Faults are triggered by the count of operational commands (slew, set_tracking_rates, expose), so
+scenarios are exact and repeatable:
+- weather_trip:         weather becomes unsafe and the roof closes (interlock refuses motion).
+- mount_limit:          the next slew fails at a limit switch; the mount stays put, tracking stops.
+- comms_timeout:        operational commands and status reads fail for `duration` commands.
+- wrong_tracking_rate:  set_tracking_rates reports success but the mount keeps sidereal tracking.
+- plate_solve_failure:  exposures complete but are not astrometrically solved.
+`abort` and `park` are an independent safety path and are accepted in every state.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import ClassVar
+
+import numpy as np
+
+from asteroid_tracker_agent.interfaces.telescope import (
+    CommandResult,
+    ExposureResult,
+    SafetyState,
+    TelescopeInterface,
+    TelescopeStatus,
+)
+from asteroid_tracker_agent.utils import astro
+from asteroid_tracker_agent.utils.geometry import (
+    angular_sep_arcsec,
+    offset_to_sky,
+    sky_offsets_arcsec,
+)
+
+FAULT_KINDS = ("weather_trip", "mount_limit", "comms_timeout", "wrong_tracking_rate",
+               "plate_solve_failure")
+SIDEREAL_ARCSEC_S = 15.0411  # arcsec of RA-time-angle per second, before the cos(dec) factor
+
+
+@dataclass(frozen=True)
+class Fault:
+    kind: str
+    start_command: int               # 1-based index of the operational command that triggers it
+    duration: int | None = None      # number of commands it lasts; None = until the end
+
+    def __post_init__(self):
+        if self.kind not in FAULT_KINDS:
+            raise ValueError(f"unknown fault kind {self.kind!r}; choose from {FAULT_KINDS}")
+
+    def active_at(self, count: int) -> bool:
+        if count < self.start_command:
+            return False
+        return self.duration is None or count < self.start_command + self.duration
+
+
+@dataclass(frozen=True)
+class TargetTruth:
+    """Where a simulated target really is (linear motion), so exposures can be scored."""
+    ra_deg: float
+    dec_deg: float
+    jd0: float
+    ra_rate_arcsec_s: float = 0.0
+    dec_rate_arcsec_s: float = 0.0
+
+    def position(self, jd: float) -> tuple[float, float]:
+        dt = (jd - self.jd0) * 86400.0
+        return tuple(float(v) for v in offset_to_sky(
+            self.ra_deg, self.dec_deg, self.ra_rate_arcsec_s * dt, self.dec_rate_arcsec_s * dt))
+
+
+@dataclass
+class SimConfig:
+    site: astro.Site = astro.PALOMAR
+    start_jd: float = 2461330.60           # 2026-10-17 ~02:24 UT: night at Palomar
+    fov_deg: float = 1.0
+    slew_rate_deg_s: float = 3.0
+    settle_s: float = 3.0
+    readout_s: float = 5.0
+    horizon_limit_deg: float = 15.0
+    pointing_sigma_arcsec: float = 5.0
+    seed: int = 0
+    faults: tuple = ()
+
+
+@dataclass
+class _State:
+    ra: float = 0.0
+    dec: float = 0.0
+    ref_jd: float = 0.0               # time the mount last arrived / changed rates
+    tracking_on: bool = False
+    applied_rates: tuple = (0.0, 0.0)  # sky-frame rates the mount really follows
+    commanded_rates: tuple = (0.0, 0.0)
+    parked: bool = True
+    weather_ok: bool = True
+    roof_open: bool = True
+    cmd_ra: float = 0.0
+    cmd_dec: float = 0.0
+    op_count: int = 0
+    log: list = field(default_factory=list)
+
+
+class SimulatedTelescope(TelescopeInterface):
+    capabilities: ClassVar[dict] = {"non_sidereal_rates": True, "filters": ("g", "r", "i"), "fov_deg": 1.0}
+
+    def __init__(self, config: SimConfig | None = None):
+        self.cfg = config or SimConfig()
+        self.capabilities = {**TelescopeInterface.capabilities, "fov_deg": self.cfg.fov_deg}
+        self.rng = np.random.default_rng(self.cfg.seed)
+        self.s = _State(ref_jd=self.cfg.start_jd)
+        self.jd = self.cfg.start_jd
+        self.truth: TargetTruth | None = None
+        self._tripped = False
+        self._limit_armed = False
+        self._limit_done = False
+
+    # ------------------------------------------------------------------ helpers
+    def now_jd(self) -> float:
+        return self.jd
+
+    def set_truth(self, truth: TargetTruth | None) -> None:
+        """Tell the simulator where the target really is (for scoring only)."""
+        self.truth = truth
+
+    def _record(self, what: str, **kw):
+        self.s.log.append({"jd": self.jd, "op_count": self.s.op_count, "what": what, **kw})
+
+    def _active(self, kind: str) -> bool:
+        return any(f.kind == kind and f.active_at(self.s.op_count) for f in self.cfg.faults)
+
+    def _begin_operation(self):
+        """Count an operational command and apply faults that trigger on it."""
+        self.s.op_count += 1
+        n = self.s.op_count
+        if not self._tripped and any(f.kind == "weather_trip" and f.start_command == n
+                                     for f in self.cfg.faults):
+            self._tripped = True
+        # weather trip lasts while the fault is active
+        trip = [f for f in self.cfg.faults if f.kind == "weather_trip"]
+        if trip:
+            bad = any(f.active_at(n) for f in trip)
+            self.s.weather_ok = not bad
+            self.s.roof_open = not bad
+        if any(f.kind == "mount_limit" and f.start_command == n for f in self.cfg.faults):
+            self._limit_armed = True
+
+    def _mount_position(self, jd: float) -> tuple[float, float]:
+        """Where the mount points at `jd` (sky frame)."""
+        dt = (jd - self.s.ref_jd) * 86400.0
+        if self.s.tracking_on:
+            east, north = self.s.applied_rates[0] * dt, self.s.applied_rates[1] * dt
+        else:  # tracking off: the sky drifts past, so the pointing moves west of the stars
+            east, north = -SIDEREAL_ARCSEC_S * np.cos(np.radians(self.s.dec)) * dt, 0.0
+        ra, dec = offset_to_sky(self.s.ra, self.s.dec, east, north)
+        return float(ra), float(dec)
+
+    def _interlock(self) -> str | None:
+        if self.s.parked:
+            return "mount is parked"
+        if not (self.s.weather_ok and self.s.roof_open):
+            return "interlock: weather unsafe or roof closed"
+        return None
+
+    def _timeout(self) -> CommandResult | None:
+        if self._active("comms_timeout"):
+            self._record("timeout")
+            return CommandResult(False, "timeout: no response from the mount controller")
+        return None
+
+    # ------------------------------------------------------------------ status
+    def get_status(self) -> TelescopeStatus:
+        if self._active("comms_timeout"):
+            return TelescopeStatus(float("nan"), float("nan"), False, 0.0, 0.0, self.s.parked,
+                                   self.jd, readable=False)
+        ra, dec = self._mount_position(self.jd)
+        return TelescopeStatus(ra, dec, self.s.tracking_on, self.s.applied_rates[0],
+                               self.s.applied_rates[1], self.s.parked, self.jd)
+
+    def get_safety_state(self) -> SafetyState:
+        if self._active("comms_timeout"):
+            return SafetyState(False, False, self.s.parked, float("nan"), self.jd, readable=False)
+        return SafetyState(self.s.weather_ok, self.s.roof_open, self.s.parked,
+                           astro.sun_altitude_deg(self.jd, self.cfg.site), self.jd)
+
+    # ------------------------------------------------------------------ commands
+    def unpark(self) -> CommandResult:
+        self._begin_operation()
+        if (t := self._timeout()):
+            return t
+        if not (self.s.weather_ok and self.s.roof_open):
+            return CommandResult(False, "interlock: weather unsafe or roof closed")
+        self.s.parked = False
+        self.s.tracking_on = True
+        self.s.applied_rates = (0.0, 0.0)
+        self.s.commanded_rates = (0.0, 0.0)
+        self.s.ref_jd = self.jd
+        self._record("unpark")
+        return CommandResult(True, "unparked, tracking sidereal")
+
+    def slew(self, ra_deg: float, dec_deg: float) -> CommandResult:
+        self._begin_operation()
+        if (t := self._timeout()):
+            return t
+        if (why := self._interlock()):
+            return CommandResult(False, why)
+        alt = astro.altitude_deg(ra_deg, dec_deg, self.jd, self.cfg.site)
+        if alt < self.cfg.horizon_limit_deg:
+            return CommandResult(False, f"target altitude {alt:.1f} deg is below the mount's "
+                                        f"{self.cfg.horizon_limit_deg:.0f} deg limit")
+        if self._limit_armed and not self._limit_done:
+            self._limit_done = True
+            self.s.tracking_on = False
+            self.s.ra, self.s.dec = self._mount_position(self.jd)
+            self.s.ref_jd = self.jd
+            self._record("mount_limit")
+            return CommandResult(False, "mount limit switch hit; motion stopped, tracking off")
+        here_ra, here_dec = self._mount_position(self.jd)
+        sep_deg = angular_sep_arcsec(here_ra, here_dec, ra_deg, dec_deg) / 3600.0
+        self.jd += (sep_deg / self.cfg.slew_rate_deg_s + self.cfg.settle_s) / 86400.0
+        err_e, err_n = self.rng.normal(0.0, self.cfg.pointing_sigma_arcsec, 2)
+        ra, dec = offset_to_sky(ra_deg, dec_deg, err_e, err_n)
+        self.s.ra, self.s.dec = float(ra), float(dec)
+        self.s.cmd_ra, self.s.cmd_dec = ra_deg, dec_deg
+        self.s.ref_jd = self.jd
+        self.s.tracking_on = True
+        self.s.applied_rates = (0.0, 0.0)
+        self.s.commanded_rates = (0.0, 0.0)
+        self._record("slew", ra=ra_deg, dec=dec_deg, sep_deg=sep_deg)
+        return CommandResult(True, "slew complete", {"slew_s": sep_deg / self.cfg.slew_rate_deg_s
+                                                     + self.cfg.settle_s})
+
+    def set_tracking_rates(self, ra_rate_arcsec_s: float, dec_rate_arcsec_s: float) -> CommandResult:
+        self._begin_operation()
+        if (t := self._timeout()):
+            return t
+        if (why := self._interlock()):
+            return CommandResult(False, why)
+        # re-anchor the mount at its current position so the new rates apply from now on
+        self.s.ra, self.s.dec = self._mount_position(self.jd)
+        self.s.ref_jd = self.jd
+        self.s.tracking_on = True
+        self.s.commanded_rates = (ra_rate_arcsec_s, dec_rate_arcsec_s)
+        if self._active("wrong_tracking_rate"):
+            self.s.applied_rates = (0.0, 0.0)  # accepted but ignored: the fault the readback must catch
+        else:
+            self.s.applied_rates = (ra_rate_arcsec_s, dec_rate_arcsec_s)
+        self._record("set_tracking", ra_rate=ra_rate_arcsec_s, dec_rate=dec_rate_arcsec_s)
+        return CommandResult(True, "tracking rates set")
+
+    def expose(self, duration_s: float, filter_name: str = "r") -> ExposureResult:
+        self._begin_operation()
+        if self._active("comms_timeout"):
+            self._record("timeout")
+            return ExposureResult(False, "timeout: no response from the camera controller")
+        if (why := self._interlock()):
+            return ExposureResult(False, why)
+        if duration_s <= 0:
+            return ExposureResult(False, "exposure time must be positive")
+        t0 = self.jd
+        t_mid = t0 + duration_s / 2 / 86400.0
+        t1 = t0 + duration_s / 86400.0
+        pos_mid = self._mount_position(t_mid)
+        in_frame, trail = None, None
+        if self.truth is not None:
+            half = self.cfg.fov_deg * 3600.0 / 2.0
+            seps, rel = [], []
+            for t in (t0, t_mid, t1):
+                mp = self._mount_position(t)
+                tp = self.truth.position(t)
+                seps.append(float(angular_sep_arcsec(mp[0], mp[1], tp[0], tp[1])))
+                rel.append(sky_offsets_arcsec(tp[0], tp[1], mp[0], mp[1]))
+            in_frame = bool(max(seps) < half)
+            trail = float(np.hypot(rel[2][0] - rel[0][0], rel[2][1] - rel[0][1]))
+        # pointing error against the commanded trajectory (cmd position + commanded rates)
+        dt_s = (t_mid - self.s.ref_jd) * 86400.0
+        exp_ra, exp_dec = offset_to_sky(self.s.cmd_ra, self.s.cmd_dec,
+                                        self.s.commanded_rates[0] * dt_s,
+                                        self.s.commanded_rates[1] * dt_s)
+        perr = float(angular_sep_arcsec(pos_mid[0], pos_mid[1], exp_ra, exp_dec))
+        solved = not self._active("plate_solve_failure")
+        self.jd = t1 + self.cfg.readout_s / 86400.0
+        self._record("expose", duration=duration_s, filter=filter_name, in_frame=in_frame, solved=solved,
+                     jd_mid=t_mid, ra=pos_mid[0], dec=pos_mid[1], trail=trail)
+        return ExposureResult(True, "exposure complete" if solved else "exposure complete, plate solve FAILED",
+                              t0, duration_s, filter_name, pos_mid[0], pos_mid[1], solved, perr,
+                              in_frame, trail)
+
+    def abort(self) -> CommandResult:
+        # independent safety path: never subject to comms faults or interlocks
+        self.s.ra, self.s.dec = self._mount_position(self.jd)
+        self.s.ref_jd = self.jd
+        self.s.applied_rates = (0.0, 0.0)
+        self._record("abort")
+        return CommandResult(True, "motion and exposure aborted")
+
+    def park(self) -> CommandResult:
+        self.s.ra, self.s.dec = self._mount_position(self.jd)
+        self.s.ref_jd = self.jd
+        self.s.parked = True
+        self.s.tracking_on = False
+        self.s.applied_rates = (0.0, 0.0)
+        self._record("park")
+        return CommandResult(True, "parked")

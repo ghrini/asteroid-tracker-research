@@ -221,3 +221,17 @@ def with_injection(real: pd.DataFrame, synthetic: pd.DataFrame) -> pd.DataFrame:
     for c in ("syn_id", "syn_mag", "syn_rate", "syn_pa"):
         real[c] = np.nan
     return pd.concat([real, synthetic], ignore_index=True)
+
+
+def mix_into_night(real: pd.DataFrame, syn: pd.DataFrame) -> pd.DataFrame:
+    """One night's real alerts plus that night's synthetic alerts; synthetic objects are named SYN<id>.
+
+    Synthetic rows are marked as known objects (truth_name "SYN<id>") so scoring treats a tracklet
+    made only of one synthetic object as pure and any mixture with real alerts as wrong.
+    """
+    both = with_injection(real, syn)
+    s = both["synthetic"].astype(bool)
+    both.loc[s, "truth_known"] = True
+    both.loc[s, "truth_name"] = "SYN" + both.loc[s, "syn_id"].astype(int).astype(str)
+    both["truth_known"] = both["truth_known"].astype(bool)
+    return both

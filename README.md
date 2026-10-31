@@ -2,7 +2,7 @@
 
 Research project: does an LLM agent layer help **triage and report moving-object / near-Earth-asteroid candidates** better than a plain pipeline, and how reliable and safe is it? The plan is to evaluate on replayed ZTF data and a simulated telescope first; a real telescope is future work.
 
-**Status (Phase 0):** the data-access layer works and is tested. There is no detector, linker or evaluation yet. See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
+**Status (Phase 3, in progress):** the replay data layer, a blind non-LLM baseline (candidates, within-night and two-night linking), an LLM layer with budgets and audit logs, a tracklet-vetting agent, a safety-gated telescope interface with a fault-injecting simulator, and a follow-up planner exist and are tested offline (272 tests). Nothing here has touched real telescope hardware, and nothing is ever submitted to the MPC. See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
 
 ## Quickstart (no Docker needed)
 
@@ -58,6 +58,23 @@ python scripts/run_injection_eval.py --per-cell 100 --preset wide   # recall vs 
 python scripts/run_multinight.py --split tune                    # two-night linking, scored
 python scripts/tune_multinight.py                                # sweep its tolerances (tune blocks)
 python scripts/run_replay.py --night 20260929 --update-minutes 1 # stream a night, measure latency
+
+# Tracklet vetting, LLM versus trained baselines (E3; needs GOOGLE_API_KEY in .env)
+python scripts/build_triage_sample.py --split tune --n-per-class 40 --n-per-rate 20   # prompt development sample
+python scripts/run_triage_llm.py --sample data/triage/tune_sample.parquet --prompt vetting_v2 --label dev
+python scripts/build_triage_sample.py --split test --n-per-class 300 --n-per-rate 100 # held-out, use after freezing the prompt
+# The free tier caps requests per day, so the 900-case test comparison runs unattended over several days:
+python scripts/run_triage_campaign.py --sample data/triage/test_sample.parquet --prompt vetting_v2   # resumable; log in runs/
+python scripts/summarize_triage.py --sample data/triage/test_sample.parquet \
+    --results runs/<zero-shot dir>/results.jsonl runs/<few-shot dir>/results.jsonl --names zero-shot few-shot
+
+# See the simulated telescope and the safety gate (no API key needed)
+python scripts/demo_telescope.py                                 # text log + docs/figures/telescope_demo.png
+python scripts/make_telescope_animation.py                       # docs/figures/telescope_animation.html (open in a browser)
+
+# Follow-up planning and telescope safety in simulation (E4; --llm adds the model planners)
+python scripts/run_followup_eval.py --n-per-class 15 [--llm]
+python scripts/summarize_followup.py runs/<dir>
 ```
 
 ## Things to know
@@ -67,6 +84,7 @@ python scripts/run_replay.py --night 20260929 --update-minutes 1 # stream a nigh
 - Rows are per CCD quadrant (about 58 per exposure), not per exposure.
 - **Model IDs** live in `src/asteroid_tracker_agent/config.py` and can be overridden with `ASTEROID_AGENT_MODEL`. Google retires IDs often; verify with the API's model-list call before changing them. Verified 2026-10-21 with a real key: `gemini-3.8-flash` and `gemini-3.5-flash-lite` exist and `gemini-3.8-flash` drove the archive agent end to end; `gemini-2.0-flash` is gone.
 - **Orbit fitting (Find_Orb / `adam-fo`) is deferred.** It does not install on native Windows, needs Linux/macOS or WSL2, and needs a separate `build-fo` compile; Find_Orb's licence forbids commercial use without permission. Install with `pip install -e ".[orbit]"` only when that step is brought back into scope.
+- **Free-tier Gemini limits (measured 2026-10-21):** `gemini-3.5-flash-lite` allows 15 requests/minute and about 480-500 requests/day (resets at midnight Pacific time); `gemini-3.8-flash` allows only a handful per day and takes about 100 s per call. The client stops cleanly on a daily-quota error and quota failures are never recorded as results.
 - NEOCP data are for personal use. Snapshots are written under `data/` (gitignored); do not redistribute them.
 
 ## Docker (optional)
@@ -96,10 +114,20 @@ src/asteroid_tracker_agent/
   interfaces/               # plain Python wrappers, no LLM
     ztf_interface.py        # ZTF/IRSA queries (MOST, IBE) and downloads
     snapshots.py            # Scout + NEOCP snapshots
+    telescope.py            # hardware contract: requests, results, abstract TelescopeInterface
+    sim_telescope.py        # simulated telescope with five injectable fault kinds (all experiments use this)
+    alpaca_telescope.py     # ASCOM Alpaca stub; NOT tested on hardware
+  guardrails/               # deterministic checks between any agent and a telescope
+    validators.py           # pure checks: limits, altitude, Moon, Sun, rates, timing, quota
+    safe_telescope.py       # the only way to move or expose: validate, dry run, execute once, fail closed
+  llm/                      # model layer: Gemini client, budgets, audit log, schema validation, scripted fake
+  triage/                   # tracklet vetting: case files, features, baselines, metrics, prompts, agent
+  followup/                 # follow-up planners (deterministic and LLM), scenarios, guarded/unguarded runner
   agents/archive_agent.py   # Agno agent that uses the interfaces as tools
   utils/
     fits_viewer.py          # FITS visualisation (.fits and .fits.fz)
     runs.py                 # run records: config, seed, git commit, versions
+    astro.py                # altitude, Sun and Moon for the guardrails (checked against astropy)
 scripts/                    # command-line entry points
 tests/                      # pytest suite (offline by default)
 trials_agent/               # throwaway experiments, incl. replay_prototype.py

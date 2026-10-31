@@ -26,16 +26,6 @@ from asteroid_tracker_agent.utils.params import parse_sets
 from asteroid_tracker_agent.utils.runs import new_run
 
 
-def mix_night(real: pd.DataFrame, syn: pd.DataFrame) -> pd.DataFrame:
-    """Real night plus that night's synthetic alerts; synthetic objects are labelled SYN<id>."""
-    both = injection.with_injection(real, syn)
-    s = both["synthetic"].astype(bool)
-    both.loc[s, "truth_known"] = True
-    both.loc[s, "truth_name"] = "SYN" + both.loc[s, "syn_id"].astype(int).astype(str)
-    both["truth_known"] = both["truth_known"].astype(bool)
-    return both
-
-
 def main():
     ap = argparse.ArgumentParser(description="E2: injection recovery of the frozen baseline")
     ap.add_argument("--per-cell", type=int, default=100)
@@ -63,7 +53,7 @@ def main():
     findable_rows = []
     for night in nights:
         real = real_all[real_all["night"] == night].reset_index(drop=True)
-        mixed = mix_night(real, syn_alerts[syn_alerts["night"] == night])
+        mixed = injection.mix_into_night(real, syn_alerts[syn_alerts["night"] == night])
         blind = hide_labels(mixed)
         cands = candidates.select_candidates(blind, **cand_params)
         members = tracklets.link_night(cands, **link_params)
