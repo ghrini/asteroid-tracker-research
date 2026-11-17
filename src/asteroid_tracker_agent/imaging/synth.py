@@ -54,6 +54,8 @@ class SynthConfig:
     header_offset_arcsec: float = 25.0       # error of the header pointing
     header_rot_error_deg: float = 0.3        # error of the header rotation
     trail_steps: int = 21                    # sub-steps used to draw a moving object's streak
+    psf_wing_fraction: float = 0.0           # share of each star's light in a wider halo (real optics); 0 = pure Gaussian
+    psf_wing_scale: float = 2.5              # halo width relative to the core
     seed: int = 0
 
 
@@ -65,8 +67,12 @@ class SynthSequence:
     hot_pixels: list[tuple[int, int]] = field(default_factory=list)
 
 
-def _psf_stamp(img, x, y, flux, sigma_px):
-    """Add a Gaussian star of total `flux` centred at (x, y)."""
+def _psf_stamp(img, x, y, flux, sigma_px, wing_fraction: float = 0.0, wing_scale: float = 2.5):
+    """Add a star of total `flux` centred at (x, y): a Gaussian core, plus an optional wider halo."""
+    if wing_fraction > 0:
+        _psf_stamp(img, x, y, flux * (1 - wing_fraction), sigma_px)
+        _psf_stamp(img, x, y, flux * wing_fraction, sigma_px * wing_scale)
+        return
     r = int(np.ceil(4 * sigma_px))
     x0, y0 = round(float(x)), round(float(y))
     ny, nx = img.shape
@@ -96,11 +102,14 @@ def make_catalog(ra0: float, dec0: float, cfg: SynthConfig, rng) -> pd.DataFrame
 
 def make_sequence(ra0: float, dec0: float, jd0: float, n_frames: int = 5, cadence_s: float = 120.0,
                   exptime_s: float = 60.0, movers: tuple[Mover, ...] = (), cfg: SynthConfig | None = None,
-                  band: str = "r") -> SynthSequence:
-    """`n_frames` pictures, one every `cadence_s` seconds starting at `jd0`, centred near (ra0, dec0)."""
+                  band: str = "r", extra_stars: pd.DataFrame | None = None) -> SynthSequence:
+    """`n_frames` pictures, one every `cadence_s` seconds starting at `jd0`, centred near (ra0, dec0).
+    `extra_stars` (ra, dec, mag) are added to the sky and to the catalogue (for set-up test cases)."""
     cfg = cfg or SynthConfig()
     rng = np.random.default_rng(cfg.seed)
     catalog = make_catalog(ra0, dec0, cfg, rng)
+    if extra_stars is not None and len(extra_stars):
+        catalog = pd.concat([catalog, extra_stars[["ra", "dec", "mag"]]], ignore_index=True)
     ny, nx = cfg.shape
     cx, cy = (nx - 1) / 2.0, (ny - 1) / 2.0
     sigma_px = cfg.fwhm_arcsec / cfg.scale_arcsec / 2.3548
@@ -127,15 +136,16 @@ def make_sequence(ra0: float, dec0: float, jd0: float, n_frames: int = 5, cadenc
 
         xs, ys = to_pix(catalog["ra"].to_numpy(), catalog["dec"].to_numpy())
         fluxes = exptime_s * 10 ** (-0.4 * (catalog["mag"].to_numpy() - cfg.zero_point))
+        wing = {"wing_fraction": cfg.psf_wing_fraction, "wing_scale": cfg.psf_wing_scale}
         for x, y, f in zip(xs, ys, fluxes, strict=True):
             if -10 < x < nx + 10 and -10 < y < ny + 10:
-                _psf_stamp(img, x, y, f, sigma_px)
+                _psf_stamp(img, x, y, f, sigma_px, **wing)
         jd_mid = jd_start + exptime_s / 2 / 86400.0
         for m in movers:
             f = exptime_s * 10 ** (-0.4 * (m.mag - cfg.zero_point))
             for t in jd_start + np.linspace(0, exptime_s, cfg.trail_steps) / 86400.0:
                 x, y = to_pix(*m.position(t))
-                _psf_stamp(img, float(x), float(y), f / cfg.trail_steps, sigma_px)
+                _psf_stamp(img, float(x), float(y), f / cfg.trail_steps, sigma_px, **wing)
             ra_m, dec_m = m.position(jd_mid)
             xm, ym = to_pix(ra_m, dec_m)
             truth.append({"frame": k, "name": m.name, "jd_mid": jd_mid, "ra": float(ra_m), "dec": float(dec_m),

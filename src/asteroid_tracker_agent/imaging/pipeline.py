@@ -18,7 +18,7 @@ import pandas as pd
 from asteroid_tracker_agent.imaging.astrometry import PlateSolution, SolveConfig, SolveError, solve
 from asteroid_tracker_agent.imaging.detect import DetectConfig, detect
 from asteroid_tracker_agent.imaging.frames import Frame
-from asteroid_tracker_agent.imaging.movers import LinkConfig, link
+from asteroid_tracker_agent.imaging.movers import Coverage, LinkConfig, link
 from asteroid_tracker_agent.pipeline import ades
 
 
@@ -28,6 +28,11 @@ class ImagingConfig:
     detect: DetectConfig = field(default_factory=DetectConfig)
     solve: SolveConfig = field(default_factory=SolveConfig)
     link: LinkConfig = field(default_factory=LinkConfig)
+    star_match_min_arcsec: float = 0.6   # a detection is "the star itself" only within this distance...
+    star_match_sigmas: float = 4.0       # ...or this many of its own position errors, if larger
+    star_match_iso_min_arcsec: float = 0.8   # the light-weighted centre must also be this close (1.5x the error allowance)
+    star_mag_tolerance: float = 0.75     # ...and if it is not brighter than the star by more than this
+    star_model_error: float = 0.1        # share of a subtracted star's light that may be left over from model error
 
 
 @dataclass
@@ -65,7 +70,8 @@ def process_sequence(frames: list[Frame], catalog: pd.DataFrame, cfg: ImagingCon
         problems.append(f"only {solved} pictures solved; at least {cfg.link.min_detections} are needed to find movers")
         tracks = pd.DataFrame()
     else:
-        tracks = link(dets, catalog, len(frames), cfg.link)
+        coverage = [Coverage(f.jd_mid, s, f.data.shape) for f, s in zip(frames, sols, strict=True)]
+        tracks = link(dets, catalog, len(frames), cfg.link, coverage)
     return SequenceResult(sols, dets, tracks, problems)
 
 
@@ -78,20 +84,32 @@ def seeing_sigma_px(sol: PlateSolution, default: float) -> float:
 
 
 def separate_known_stars(src: pd.DataFrame, sub: np.ndarray, sol: PlateSolution, catalog: pd.DataFrame,
-                         cfg: ImagingConfig, star_mag_tolerance: float = 0.75) -> pd.DataFrame:
+                         cfg: ImagingConfig) -> pd.DataFrame:
     """Mark detections that are just a catalogue star, and re-measure blends.
 
-    A detection is the star itself (`star_like`) when it sits on a catalogue star and is not much
-    brighter than that star should be. A detection near a catalogue star but clearly brighter than the
-    star is a blend (often an asteroid passing a star): the predicted image of every nearby catalogue
-    star is subtracted and the remaining light is re-centred and re-measured (`blend_corrected`)."""
+    A detection is the star itself (`star_like`) when both its peak-weighted centre and its light-weighted
+    centre sit on a catalogue star (within the position errors) and it is not much brighter than the star
+    should be. An asteroid next to a brighter star may leave the peak on the star and the brightness almost
+    unchanged, but it pulls the light-weighted centre aside.
+
+    Any other detection with catalogue stars in or near its footprint may hide something else: the predicted
+    images of the known stars are subtracted from a window around it and detection is run again on what is
+    left. If nothing clearly above the noise and the expected star-model error remains, the stars explain the
+    light (`star_like`). Otherwise the remaining source is measured on its own (`blend_corrected`): a round
+    one with a Gaussian-weighted centre, an elongated one (a streak crossing a star) with its light-weighted
+    centre."""
     out = src.copy()
     out["star_like"], out["blend_corrected"] = False, False
     if out.empty:
         return out
+    from scipy import ndimage
     from scipy.spatial import cKDTree
 
-    from asteroid_tracker_agent.imaging.detect import gaussian_model, windowed_centroid
+    from asteroid_tracker_agent.imaging.detect import (
+        gaussian_model,
+        robust_sigma,
+        windowed_centroid,
+    )
 
     scale = sol.scale_arcsec
     sigma = seeing_sigma_px(sol, cfg.fwhm_arcsec / scale / 2.3548)
@@ -105,34 +123,75 @@ def separate_known_stars(src: pd.DataFrame, sub: np.ndarray, sol: PlateSolution,
     if not len(cx):
         return out
     tree = cKDTree(np.column_stack([cx, cy]))
-    match_px = cfg.link.catalog_radius_arcsec / scale
     blend_px = 2.5 * fwhm_px
+    smooth_noise = robust_sigma(ndimage.gaussian_filter(sub, sigma))
     det_mag = sol.mag(out["flux"].to_numpy())
+    snr = np.clip(out["snr"].to_numpy(float), 1e-3, None)
+    pos_err_px = np.sqrt(sol.rms_arcsec ** 2 + (cfg.fwhm_arcsec / (2.3548 * snr)) ** 2) / scale
+    match_px = np.maximum(cfg.star_match_min_arcsec / scale, cfg.star_match_sigmas * pos_err_px)
+    iso_match_px = np.maximum(cfg.star_match_iso_min_arcsec / scale, 1.5 * cfg.star_match_sigmas * pos_err_px)
+    xs_iso = out["x_iso"].to_numpy(float) if "x_iso" in out else out["x"].to_numpy(float)
+    ys_iso = out["y_iso"].to_numpy(float) if "y_iso" in out else out["y"].to_numpy(float)
+    streak_elong = cfg.detect.streak_elongation
     for i in np.flatnonzero(~out["sharp"].to_numpy()):
         x, y = float(out.at[i, "x"]), float(out.at[i, "y"])
+        xc, yc = float(xs_iso[i]), float(ys_iso[i])
         d, j = tree.query([x, y])
-        if d <= match_px and not det_mag[i] < cmag[j] - star_mag_tolerance:
+        d_iso = float(np.hypot(xc - cx[j], yc - cy[j]))
+        if d <= match_px[i] and d_iso <= iso_match_px[i] and not det_mag[i] < cmag[j] - cfg.star_mag_tolerance:
             out.at[i, "star_like"] = True
             continue
-        near = tree.query_ball_point([x, y], blend_px)
-        if not near or out.at[i, "elongation"] > 3.0:
+        extent = float(np.sqrt(out.at[i, "npix"] / np.pi))            # rough radius of the footprint
+        if not tree.query_ball_point([xc, yc], blend_px + extent):
             continue
-        r = int(np.ceil(blend_px + 4 * sigma))
-        x0, x1 = max(int(x) - r, 0), min(int(x) + r + 1, nx)
-        y0, y1 = max(int(y) - r, 0), min(int(y) + r + 1, ny)
-        stars = tree.query_ball_point([x, y], r + 4 * sigma)
+        r = int(np.ceil(blend_px + extent + 4 * sigma))
+        x0, x1 = max(int(xc) - r, 0), min(int(xc) + r + 1, nx)
+        y0, y1 = max(int(yc) - r, 0), min(int(yc) + r + 1, ny)
+        stars = tree.query_ball_point([xc, yc], r + 4 * sigma)
         model = gaussian_model((y1 - y0, x1 - x0), cx[stars] - x0, cy[stars] - y0, cflux[stars], sigma)
         clean = sub[y0:y1, x0:x1] - model
-        nx_, ny_, ok = windowed_centroid(clean, x - x0, y - y0, sigma, max_shift_px=fwhm_px)
         yy, xx = np.mgrid[y0:y1, x0:x1]
-        ap = (xx - (nx_ + x0)) ** 2 + (yy - (ny_ + y0)) ** 2 <= (2.0 * fwhm_px) ** 2
-        flux = float(clean[ap].sum())
-        noise_flux = float(out.at[i, "flux"]) / max(float(out.at[i, "snr"]), 1e-6)   # same pixels, same noise
-        if not ok or flux < 5.0 * noise_flux:
+        # detect again on the star-subtracted window; keep the piece with the most light near the footprint
+        sm = ndimage.gaussian_filter(clean, sigma)
+        labels, _ = ndimage.label(sm > cfg.detect.nsigma * smooth_noise)
+        disk = (xx - xc) ** 2 + (yy - yc) ** 2 <= (extent + fwhm_px) ** 2
+        cand = np.unique(labels[disk & (labels > 0)])
+        if not len(cand):
             out.at[i, "star_like"] = True     # the known stars explain the light: nothing else is there
             continue
-        out.at[i, "x"], out.at[i, "y"], out.at[i, "flux"] = nx_ + x0, ny_ + y0, flux
-        out.at[i, "blend_corrected"] = True
+        lab = max(cand, key=lambda q: float(np.clip(clean[labels == q], 0, None).sum()))
+        region = labels == lab
+        w = np.clip(np.where(region, clean, 0.0), 0, None)
+        tot = float(w.sum())
+        if tot <= 0:
+            out.at[i, "star_like"] = True
+            continue
+        # shape measured close to the brightest remaining spot (Gaussian-weighted moments), so the faint
+        # left-over halo of a bright star does not make a point source look like a streak
+        pk = np.unravel_index(int(np.argmax(np.where(region, sm, -np.inf))), sm.shape)
+        kx, ky = float(xx[pk]), float(yy[pk])
+        g = np.exp(-0.5 * ((xx - kx) ** 2 + (yy - ky) ** 2) / (2.0 * sigma) ** 2) * np.clip(clean, 0, None)
+        gs = float(g.sum())
+        gx, gy = float((g * xx).sum() / gs), float((g * yy).sum() / gs)
+        mxx, myy = float((g * (xx - gx) ** 2).sum() / gs), float((g * (yy - gy) ** 2).sum() / gs)
+        mxy = float((g * (xx - gx) * (yy - gy)).sum() / gs)
+        disc = np.sqrt(max((mxx + myy) ** 2 / 4 - (mxx * myy - mxy ** 2), 0.0))
+        elong = float(np.sqrt(((mxx + myy) / 2 + disc) / max((mxx + myy) / 2 - disc, 1e-6)))
+        if elong > streak_elong:                       # a streak crossing a star: light-weighted centre
+            nxc, nyc = float((w * xx).sum() / tot), float((w * yy).sum() / tot)
+            ok, streak = True, True
+            ap = ndimage.binary_dilation(region, iterations=2)
+        else:                                          # a point source: Gaussian-weighted centre from the peak
+            px, py, ok = windowed_centroid(clean, kx - x0, ky - y0, sigma, max_shift_px=fwhm_px)
+            nxc, nyc, streak = px + x0, py + y0, False
+            ap = (xx - nxc) ** 2 + (yy - nyc) ** 2 <= (2.0 * fwhm_px) ** 2
+        flux = float(clean[ap].sum())
+        noise_flux = float(out.at[i, "flux"]) / max(float(out.at[i, "snr"]), 1e-6) * np.sqrt(ap.sum() / (np.pi * (2 * fwhm_px) ** 2))
+        if not ok or flux < 5.0 * noise_flux + cfg.star_model_error * float(model[ap].sum()):
+            out.at[i, "star_like"] = True
+            continue
+        out.at[i, "x"], out.at[i, "y"], out.at[i, "flux"] = nxc, nyc, flux
+        out.at[i, "elongation"], out.at[i, "streak"], out.at[i, "blend_corrected"] = elong, streak, True
     return out
 
 

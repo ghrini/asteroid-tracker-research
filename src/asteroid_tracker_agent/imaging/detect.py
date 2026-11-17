@@ -108,7 +108,8 @@ def _detect_on(sub: np.ndarray, fwhm_px: float, cfg: DetectConfig, gain: float) 
     smooth_noise = robust_sigma(smooth)
     labels, n = ndimage.label(smooth > cfg.nsigma * smooth_noise)
     if n == 0:
-        return pd.DataFrame(columns=["x", "y", "flux", "snr", "peak_fraction", "elongation", "npix", "sharp", "streak"])
+        return pd.DataFrame(columns=["x", "y", "flux", "snr", "peak_fraction", "elongation", "npix", "sharp", "streak",
+                                     "x_iso", "y_iso"])
     slices = ndimage.find_objects(labels)
     ny, nx = sub.shape
     yy_all, xx_all = np.indices(sub.shape)
@@ -156,5 +157,5 @@ def _detect_on(sub: np.ndarray, fwhm_px: float, cfg: DetectConfig, gain: float) 
         peak_fraction = peak / flux if flux > 0 else 1.0
         rows.append({"x": x, "y": y, "flux": flux, "snr": float(snr), "peak_fraction": peak_fraction,
                      "elongation": elong, "npix": npix, "sharp": bool(peak_fraction > cfg.max_peak_fraction),
-                     "streak": bool(streak)})
+                     "streak": bool(streak), "x_iso": x_iso, "y_iso": y_iso})
     return pd.DataFrame(rows)
