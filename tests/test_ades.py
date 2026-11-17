@@ -46,6 +46,14 @@ def test_jd_to_iso_known_values():
     assert ades.jd_to_iso(2451545.0 + 0.5 / 86400) == "2000-01-01T12:00:00.500Z"
 
 
+def test_jd_to_iso_carries_into_the_next_second_when_rounding_up():
+    assert ades.jd_to_iso(2451545.0 + 29.9996 / 86400) == "2000-01-01T12:00:30.000Z"
+    assert ades.jd_to_iso(2451545.0 + 59.9999 / 86400) == "2000-01-01T12:01:00.000Z"
+    # mid-exposure times built from start + n * cadence + half the exposure print as whole seconds
+    jd = 2461330.6 + 1 * 120.0 / 86400.0 + 30.0 / 86400.0
+    assert ades.jd_to_iso(jd).endswith(":30.000Z")
+
+
 def test_rows_and_psv_round_trip_through_the_checker():
     cands, members = cands_and_members()
     rows = ades.tracklet_rows(cands, members, stn="I41")

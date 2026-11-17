@@ -35,9 +35,10 @@ HEADER_BLOCKS = ("observatory", "submitter", "observers", "measurers")
 
 
 def jd_to_iso(jd: float) -> str:
-    """Julian date -> ADES UTC time string with millisecond precision."""
-    t = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(days=float(jd) - 2440587.5)
-    t = t.replace(microsecond=round(t.microsecond / 1000.0) * 1000) if t.microsecond < 999500 else t
+    """Julian date -> ADES UTC time string, rounded to the nearest millisecond (carrying into the
+    next second when needed, so 29.9996 s becomes 30.000, not 29.999)."""
+    ms = round((float(jd) - 2440587.5) * 86400000.0)
+    t = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=ms)
     return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
 
 

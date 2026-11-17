@@ -2,7 +2,7 @@
 
 Research project: does an LLM agent layer help **triage and report moving-object / near-Earth-asteroid candidates** better than a plain pipeline, and how reliable and safe is it? The plan is to evaluate on replayed ZTF data and a simulated telescope first; a real telescope is future work.
 
-**Status (Phase 3, in progress):** the replay data layer, a blind non-LLM baseline (candidates, within-night and two-night linking), an LLM layer with budgets and audit logs, a tracklet-vetting agent, a safety-gated telescope interface with a fault-injecting simulator, and a follow-up planner exist and are tested offline (272 tests). Nothing here has touched real telescope hardware, and nothing is ever submitted to the MPC. See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
+**Status (Phase 3, in progress):** the replay data layer, a blind non-LLM baseline (candidates, within-night and two-night linking), an LLM layer with budgets and audit logs, a tracklet-vetting agent, a safety-gated telescope interface with a fault-injecting simulator, a follow-up planner, and a picture-to-measurement chain (find dots, plate-solve, find movers, write CSV/ADES) exist and are tested offline. The imaging chain has only seen synthetic pictures so far ([docs/IMAGING_REPORT.md](docs/IMAGING_REPORT.md)). Nothing here has touched real telescope hardware, and nothing is ever submitted to the MPC. An independent review and its fixes are in [docs/REVIEW_2026-11-16.md](docs/REVIEW_2026-11-16.md). See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
 
 ## Quickstart (no Docker needed)
 
@@ -68,6 +68,10 @@ python scripts/run_triage_campaign.py --sample data/triage/test_sample.parquet -
 python scripts/summarize_triage.py --sample data/triage/test_sample.parquet \
     --results runs/<zero-shot dir>/results.jsonl runs/<few-shot dir>/results.jsonl --names zero-shot few-shot
 
+# From pictures to asteroid positions (synthetic pictures; see docs/IMAGING_REPORT.md)
+python scripts/demo_imaging.py                                   # docs/figures/imaging_demo.png, CSV + ADES test file
+python scripts/eval_imaging.py --fields 20                       # recovery, accuracy and false movers
+
 # See the simulated telescope and the safety gate (no API key needed)
 python scripts/demo_telescope.py                                 # text log + docs/figures/telescope_demo.png
 python scripts/make_telescope_animation.py                       # docs/figures/telescope_animation.html (open in a browser)
@@ -123,6 +127,7 @@ src/asteroid_tracker_agent/
   llm/                      # model layer: Gemini client, budgets, audit log, schema validation, scripted fake
   triage/                   # tracklet vetting: case files, features, baselines, metrics, prompts, agent
   followup/                 # follow-up planners (deterministic and LLM), scenarios, guarded/unguarded runner
+  imaging/                  # pictures -> asteroid positions: detection, plate solution, movers, CSV/ADES (synthetic-tested)
   agents/archive_agent.py   # Agno agent that uses the interfaces as tools
   utils/
     fits_viewer.py          # FITS visualisation (.fits and .fits.fz)
