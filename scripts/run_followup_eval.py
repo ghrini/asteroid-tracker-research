@@ -30,6 +30,7 @@ from asteroid_tracker_agent.guardrails import GuardrailConfig
 from asteroid_tracker_agent.interfaces.sim_telescope import SimConfig, SimulatedTelescope
 from asteroid_tracker_agent.llm import AuditLog, Budget, InstrumentedLLM
 from asteroid_tracker_agent.llm.gemini import GeminiClient
+from asteroid_tracker_agent.triage import vetting
 from asteroid_tracker_agent.utils.runs import new_run
 
 
@@ -39,6 +40,8 @@ def load_plans(path: Path) -> dict[str, PlanOutcome]:
         for ln in path.read_text(encoding="utf-8").splitlines():
             if ln.strip():
                 d = json.loads(ln)
+                if d["error_kind"] in vetting.NOT_RESULTS:   # quota or budget limit: not an answer, ask again
+                    continue
                 req = fr.request_from_dict(d["request"]) if d["request"] else None
                 plans[d["target"]] = PlanOutcome(req, d["status"], d["reason"], d["error_kind"],
                                                  d["latency_s"], d["tokens"])
@@ -46,6 +49,8 @@ def load_plans(path: Path) -> dict[str, PlanOutcome]:
 
 
 def append_plan(path: Path, target: str, p: PlanOutcome) -> None:
+    if p.error_kind in vetting.NOT_RESULTS:      # never save quota or budget failures as if they were plans
+        return
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps({"target": target, "status": p.status, "reason": p.reason, "error_kind": p.error_kind,
                             "latency_s": p.latency_s, "tokens": p.tokens,

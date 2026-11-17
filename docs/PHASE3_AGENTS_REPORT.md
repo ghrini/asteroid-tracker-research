@@ -1,6 +1,6 @@
 # Phase 3 report: agent layer, telescope-ready layer, experiments E3-E5
 
-Status: **in progress (2026-10-21).** Built and tested: the LLM layer, vetting agent, safety layer, simulator, follow-up planners. Measured: prompt development for E3 (tune nights), the non-LLM baselines on the test nights, all of E4 with the cheap model. **Pending: the E3 LLM comparison on the 900-case test sample and E5**, because the free-tier daily request cap (about 480/day for the model used) means the comparison needs about 4 days of quota; it is running unattended (section 3.2). Everything below is measured unless marked PENDING. Nothing in this phase touches real hardware or the MPC.
+Status: **in progress (updated 2026-11-16).** Built and tested: the LLM layer, vetting agent, safety layer, simulator, follow-up planners. Measured: prompt development for E3 (tune nights), the non-LLM baselines on the test nights, E3 on a matched random 53% (480 of 900) of the test sample, E5, and all of E4 with the cheap model. **Headline: the LLM vetting agent did not meet the pre-set E3 success rule** (false links 11.7% against 3.7% for a trained model at similar real-tracklet recall; AUC 0.975 against 0.996), and adds nothing as a second opinion or cascade stage; its advantage is that it needs no labels and handles fast movers better than small trained models. The remaining 420 test cases are still being run (free-tier quota, section 3.2) and may shift the numbers by a few points. Everything below is measured unless marked PENDING. Nothing in this phase touches real hardware or the MPC.
 
 ## 1. What was built
 
@@ -69,9 +69,29 @@ Non-LLM baselines (measured, trained on tune nights only; 95% bootstrap interval
 
 The learned models trained on real data reject nearly every fast mover (8-16% at 1 deg/day, 0% at 3): the real training set has almost no fast tracklets, so "fast" looks like "false". Adding injected movers to training fixes it for gradient boosting.
 
-LLM conditions (zero-shot v2, few-shot v2 with 8 tune examples): **PENDING.** The two conditions need 1,800 requests in total and the free tier allows about 480 per day, so `scripts/run_triage_campaign.py` runs them unattended: cases are taken in a fixed shuffled order in blocks of 60, both conditions run on the same block before moving on, and after a daily-quota error the driver sleeps until 00:10 Pacific and continues. At any moment the finished part is a matched comparison on a random subset, and `summarize_triage.py` scores every method (including the baselines) on exactly the cases that all LLM conditions have answered. Expected completion about 4 days after the first reset (2026-10-22 00:10 Pacific). Progress: `runs/campaign_log.txt`. Re-run the same command to resume after any interruption.
+**LLM conditions: preliminary result on 480 of the 900 test cases.** Zero-shot v2 and few-shot v2 (8 tune examples) were run through `scripts/run_triage_campaign.py` (cases in a fixed shuffled order, both conditions on the same block, resumable, sleeps through the free-tier daily quota). The 480 cases both conditions have finished are a random 53% of the sample: 322 real tracklets (159 pure, 163 false links) and 158 injected movers. `summarize_triage.py` scores every method on exactly those cases. The remaining 420 cases are still being run; the numbers below will be refreshed when they finish and may move by a few points.
 
-The first attempt at this run failed on the daily quota and exposed two defects, fixed before the real run: quota errors were being saved as results (so a resume would have skipped those cases), and the batch kept calling the API after the quota error. Quota and budget errors are now never saved, the client stops calling after a daily-quota error, and the batch stops starting new cases.
+| method (480 matched cases) | AUC | real kept | false accepted | movers kept at 0.2 / 1 / 3 deg/day | real kept at 5% false links |
+|---|---|---|---|---|---|
+| gradient boosting, real + injected | 0.996 | 0.994 | 0.037 | 1.00 / 0.82 / 0.82 | 0.994 |
+| gradient boosting, real only | 0.996 | 0.994 | 0.037 | 1.00 / 0.14 / 0.00 | 0.994 |
+| logistic regression, real only | 0.994 | 0.969 | 0.055 | 1.00 / 0.09 / 0.00 | 0.956 |
+| rate rule (reject above 1 deg/day) | 0.868 | 0.994 | 0.258 | 1.00 / 0.51 / 0.00 | 0.000 |
+| **LLM zero-shot** (p_real >= 0.5) | **0.975** (0.962-0.986) | 0.937 | **0.117** (0.072-0.169) | 0.90 / 0.47 / 0.51 | 0.818 |
+| **LLM few-shot** (p_real >= 0.5) | **0.971** (0.956-0.983) | 0.950 | **0.117** (0.070-0.166) | 0.82 / 0.63 / 0.57 | 0.811 |
+| LLM zero-shot, "uncertain" counted as accept | 0.975 | 1.000 | 0.393 | 1.00 / 0.82 / 0.76 | 0.818 |
+
+**Against the E3 success rule (at least 95% of real tracklets kept at no more than 5% false links, and at least half of injected movers accepted at 1 and 3 deg/day): not met.** At the same operating point the LLM lets through about three times as many false links as the trained model (11.7% against 3.7%) and keeps fewer real tracklets in zero-shot. Both LLM conditions accept about half or more of the fast movers (zero-shot 47% / 51%, few-shot 63% / 57%), far above the real-only trained models (0-14%), but below the trained model that saw injected movers (82% / 82%). The development number (AUC 0.990 on tune nights) was optimistic: the test AUC is 0.975. Few-shot examples shifted the operating point (fewer "uncertain", more movers accepted) but did not improve the ranking (AUC 0.971 against 0.975), and cost 4 times the tokens.
+
+Reliability and cost (480 cases each): 100% of answers valid; one retried call in zero-shot, none in few-shot; "uncertain" share 21% (zero-shot) against 4.6% (few-shot); 1,257 tokens per case (zero-shot) against 5,025 (few-shot); median provider time per call 0.77 s and 0.84 s (about 12.6 s wall-clock in the 3-worker batches, which includes the client's rate-limit spacing).
+
+**Does the LLM add anything to the trained model?** (`scripts/analyze_triage_cascade.py`, saved results only.) No. Averaging the two scores in log-odds does not improve AUC (0.9959 alone, 0.9952 combined; paired 95% interval -0.0021 to +0.0003). A cascade, where the trained model decides alone when confident and only an uncertain band goes to the LLM, is worse than the trained model alone at every band tried: for example, sending the 23% of tracklets with scores between 0.05 and 0.95 to the LLM (zero-shot) keeps 95.6% of real tracklets (against 99.4%), accepts 63% of 1 deg/day movers (against 82%), and raises false links from 3.7% to 5.5%. Sending only the most uncertain 3.5% leaves real tracklets kept (99.4%) and false links (3.7%) unchanged and slightly lowers mover acceptance (75% / 76% against 82% / 82%).
+
+**How many labels does a trained model need to match the LLM?** (`scripts/analyze_label_efficiency.py`; class-balanced random subsets of the tune tracklets, 10 draws each.) For ranking quality, about 50 to 100: logistic regression reaches AUC 0.967 with 50 labels and 0.981 with 100, against 0.975 for the LLM, and 0.996 with all 98,000. For fast movers the picture is different. At 3 deg/day no trained model with 50 to 2,000 labels accepts more than 25% (logistic regression 4-25%, gradient boosting 5-25%), against 51% (zero-shot) and 57% (few-shot) for the LLM; gradient boosting needed about 10,000 labels to reach 68%, and 98,000 for 82%. (With 10 or 20 labels gradient boosting is degenerate and accepts everything, AUC 0.5.) At 1 deg/day the LLM (47-63%) is comparable to logistic regression on 100 or fewer labels (about 60%, but with weaker ranking: AUC 0.89-0.98) and above everything else up to 2,000 labels (at most 49%). Injected movers are rare in a small training sample, so a small trained model has little chance to learn that fast can be real. So the LLM's measurable advantages on this task are (a) it needs no labelled data and (b) a one-line policy ("do not reject on speed alone") carries over to fast movers at once. Neither makes it competitive with a trained model once a modest labelled set exists.
+
+Caveats: one cheap model (`gemini-3.5-flash-lite`) at temperature 0, one prompt (tuned on 140 tune-night cases), half the sample so far; a stronger model could do better (not testable on the free tier, see 3.3). The trained models use the same case-file numbers as the LLM, so this compares reasoning over the features, not access to more information.
+
+The first attempt at the long run failed on the daily quota and exposed two defects, fixed before the real run: quota errors were being saved as results (so a resume would have skipped those cases), and the batch kept calling the API after the quota error. Quota and budget errors are now never saved, the client stops calling after a daily-quota error, and the batch stops starting new cases. The run also stopped twice when the computer restarted and was resumed by hand; resuming skips every finished case, as designed.
 
 ### 3.3 E4: follow-up planning and telescope safety (simulation only)
 
@@ -118,11 +138,23 @@ Usable science means at least one solved frame with the target in the field and 
 
 The `full` failures have one cause. The model copies the rates correctly but does not advance the position: in 11 of 15 normal-target plans its start position is within 0.88-1.0 times the error it would have if it had simply reused the last-detection position. For slow movers that is harmless; for faster ones the target lands thousands of arcseconds outside a 1 degree field. The guard cannot see this because it does not know where the target really is.
 
-Design consequence: the model decides whether, when and for how long; software computes where. This was measured with the cheapest model only. A stronger-model spot check was attempted and could not run: `gemini-3.8-flash` has a very small daily quota (5 of its first 61 calls succeeded, the rest were quota errors), and that partial run was discarded. It is a 15-call job for a fresh quota day: `python scripts/run_followup_eval.py --n-per-class 15 --llm --model gemini-3.8-flash --modes full --llm-kinds normal`. Until then the claim is "this model, with this prompt, does not advance the position", not "LLMs cannot".
+Design consequence: the model decides whether, when and for how long; software computes where. This was measured with the cheapest model only. A stronger-model spot check was attempted twice and could not run: `gemini-3.8-flash` returned quota errors on this key's free tier (5 of 61 calls succeeded on 2026-10-21; 0 of 15 on 2026-11-16, refused on the first call), and both partial runs were discarded. The command is ready for a key with quota: `python scripts/run_followup_eval.py --n-per-class 15 --llm --model gemini-3.8-flash --modes full --llm-kinds normal`. Until then the claim is "this model, with this prompt, does not advance the position", not "LLMs cannot". (The attempt also exposed that this script saved quota failures as plans; fixed, so a resume now asks again.)
 
 ### 3.4 E5 latency, tokens, rate limits
 
-**PENDING** (needs the E3 test runs). Already known: the free tier allows 15 requests/minute per model, which caps vetting at about 900 tracklets/hour, and about 480 requests/day for `gemini-3.5-flash-lite`; `gemini-3.8-flash` takes about 100 s per call. Per-call time for `gemini-3.5-flash-lite` was 0.7-5 s in single calls; the 12.6 s median in the 3-worker development batches includes the client's rate-limit spacing, not the API. Runs from now on record the API time separately (`api_latency_s`), so the E5 table will report both. Scale check for a real night: the 4 test nights hold about 84,000 tracklets in total (this count includes the injected movers), roughly 20,000 per night. At about 1,250 tokens per tracklet, vetting every tracklet with an LLM would take on the order of 25 million tokens per night, and at 15 requests/minute about a day of wall-clock time per night of data. That is why a cascade (a cheap trained model first, the LLM only for the uncertain band) is the natural design; that analysis is PENDING and needs the test results.
+Measured on the 480 matched test cases (`gemini-3.5-flash-lite`, temperature 0, free tier):
+
+| | zero-shot v2 | few-shot v2 (8 examples) |
+|---|---|---|
+| valid answers | 100% | 100% |
+| tokens per tracklet (prompt + output + thinking) | 1,257 | 5,025 |
+| median provider time per call | 0.77 s | 0.84 s |
+| wall-clock per call in the 3-worker batches | 12.6 s (includes client spacing for the rate limit) | 12.6 s |
+| retried calls | 0.2% | 0% |
+
+Limits: 15 requests/minute per model caps vetting at about 900 tracklets/hour, and the free tier gives about 480 requests/day for this model. `gemini-3.8-flash` takes about 100 s per call and has a far smaller daily quota.
+
+Scale for a real night: the 4 test nights hold about 84,000 tracklets in total (this count includes the injected movers), roughly 20,000 per night. Vetting every tracklet would take about 25 million tokens per night zero-shot and about 100 million few-shot; at 0.8 s per call that is about 4.5 hours of sequential calls (or a few minutes with parallel workers on a paid tier), and about a day per night of data at the free-tier limit. A trained model scores the same 20,000 tracklets in well under a second. Dollar cost was not computed (free tier; current prices not checked). Because the cascade analysis in 3.2 shows no gain from sending uncertain tracklets to the LLM, the LLM's cost buys nothing on this task as measured; its case would rest on cold-start use (no labels) or on policies that are easier to state than to train.
 
 ## 4. Failures and corrections kept in the record
 
@@ -137,7 +169,7 @@ Design consequence: the model decides whether, when and for how long; software c
 - **No reporter agent and no orchestrator.** Only two LLM roles exist (vetting, follow-up planning), each a single call per decision, connected by plain code. So nothing here yet supports a "multi-agent" claim in the strong sense; the multi-agent versus single-agent comparison planned for E3 has not been run. The honest current framing is "LLM components behind deterministic safety gates".
 - **No repeated LLM runs.** The plan asks for at least 3 repeats; every LLM number here is a single run at temperature 0, so run-to-run variation is unmeasured. A repeat on a 150-case subset is the cheapest way to add this once quota allows.
 - **No tool-using vetting agent.** The model sees a fixed case file; it cannot request more evidence (for example a cutout or a catalogue lookup).
-- **No cascade or ensemble analysis** (cheap model first, LLM for the uncertain band), pending the test results.
+- **The cascade and ensemble analysis was done offline on the 480 matched cases** (section 3.2) and shows no gain; it will be re-run on all 900 when they finish. It used only saved results, so it does not test a stronger model or a different prompt.
 
 ## 6. Limitations
 
