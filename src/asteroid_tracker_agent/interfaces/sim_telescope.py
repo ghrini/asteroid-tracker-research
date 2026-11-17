@@ -288,6 +288,14 @@ class SimulatedTelescope(TelescopeInterface):
                               t0, duration_s, filter_name, pos_mid[0], pos_mid[1], solved, perr,
                               in_frame, trail)
 
+    def wait_until(self, jd: float) -> CommandResult:
+        """Advance the simulated clock. Not an operational command, so it triggers no fault."""
+        delay = (jd - self.jd) * 86400.0
+        if delay > 0:
+            self.jd = jd
+            self._record("wait", seconds=delay)
+        return CommandResult(True, f"waited {max(delay, 0.0):.0f} s")
+
     def abort(self) -> CommandResult:
         # independent safety path: never subject to comms faults or interlocks
         self.s.ra, self.s.dec = self._mount_position(self.jd)

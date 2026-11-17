@@ -41,15 +41,22 @@ class GuardrailConfig:
     max_position_uncertainty_arcsec: float = 900.0  # half of the half-field at 1 deg FOV
     max_slew_deg: float = 150.0
     max_requests_per_night: int = 50
-    max_lead_hours: float = 12.0              # how far ahead a request may be scheduled
+    max_lead_hours: float = 12.0              # how far ahead a request may be planned (dry run)
+    max_wait_for_start_s: float = 3600.0      # execution waits for the start time at most this long
     stale_tolerance_s: float = 120.0          # how late a start time may already be
     allowed_filters: tuple = ("g", "r", "i")
     assumed_slew_rate_deg_s: float = 3.0      # for estimating when the first exposure starts
     slew_margin_s: float = 15.0
     max_pointing_error_arcsec: float = 120.0  # accepted error after a slew (checked by readback)
-    rate_readback_tol_arcsec_s: float = 0.01
+    rate_readback_tol_arcsec_s: float = 0.0005  # absolute floor for the tracking-rate readback check
+    rate_readback_rel_tol: float = 0.02       # ... or this fraction of the commanded speed, if larger
     max_retries: int = 2                      # retries of a command that timed out
     max_consecutive_solve_failures: int = 2
+    max_safety_age_s: float = 60.0            # an older safety reading counts as unreadable
+    monitor_poll_s: float = 1.0               # safety is polled this often while a command runs
+    max_command_s: float = 120.0              # longest wait for a short command (unpark, rates)
+    max_slew_s: float = 300.0                 # longest wait for a slew to finish
+    exposure_margin_s: float = 120.0          # an exposure may take its length plus this (readout)
 
 
 def request_hash(req: ObservationRequest) -> str:
@@ -134,12 +141,26 @@ def check_trajectory(req: ObservationRequest, now_jd: float, cfg: GuardrailConfi
     t_begin = max(now_jd, req.start_jd)
     overhead = cfg.slew_margin_s + 5.0 * len(req.exposures)
     t_end = t_begin + (req.total_exposure_s() + overhead) / 86400.0 + cfg.slew_margin_s / 86400.0
+    return check_sky(req, (("start of the sequence", t_begin), ("middle of the sequence", (t_begin + t_end) / 2),
+                           ("end of the sequence", t_end)), cfg)
+
+
+def check_sky_window(req: ObservationRequest, jd_from: float, jd_to: float, cfg: GuardrailConfig,
+                     label: str = "") -> list[Violation]:
+    """The same sky checks for one stretch of real time, e.g. the exposure about to start."""
+    if not _finite(req.ra_deg, req.dec_deg, req.start_jd, req.ra_rate_arcsec_s, req.dec_rate_arcsec_s, jd_from, jd_to):
+        return [Violation("schema", "coordinates, times and rates must be finite numbers")]
+    return check_sky(req, ((f"start of {label}".strip(), jd_from), (f"end of {label}".strip(), jd_to)), cfg)
+
+
+def check_sky(req: ObservationRequest, times: tuple, cfg: GuardrailConfig) -> list[Violation]:
+    """Altitude, Moon separation and Sun altitude of the moving target at each (label, jd)."""
     v: list[Violation] = []
-    for label, t in (("start", t_begin), ("middle", (t_begin + t_end) / 2), ("end", t_end)):
+    for label, t in times:
         ra, dec = target_position(req, t)
         alt = astro.altitude_deg(ra, dec, t, cfg.site)
         if alt < cfg.min_altitude_deg:
-            v.append(Violation("altitude_low", f"target altitude {alt:.1f} deg at {label} of the sequence "
+            v.append(Violation("altitude_low", f"target altitude {alt:.1f} deg at {label} "
                                                f"is below {cfg.min_altitude_deg:.0f} deg"))
         msep = astro.moon_separation_deg(ra, dec, t)
         if msep < cfg.min_moon_sep_deg:
@@ -163,10 +184,16 @@ def check_slew(req: ObservationRequest, status: TelescopeStatus | None, cfg: Gua
     return []
 
 
-def check_safety_state(state: SafetyState | None) -> list[Violation]:
-    """Fail closed: an unreadable state counts as unsafe."""
+def check_safety_state(state: SafetyState | None, now_jd: float | None = None,
+                       max_age_s: float | None = None) -> list[Violation]:
+    """Fail closed: an unreadable state, or one older than `max_age_s`, counts as unsafe."""
     if state is None or not state.readable:
         return [Violation("safety_unreadable", "safety state could not be read; treated as unsafe")]
+    if now_jd is not None and max_age_s is not None:
+        age = (now_jd - state.timestamp_jd) * 86400.0 if _finite(state.timestamp_jd) else math.inf
+        if age > max_age_s:
+            return [Violation("safety_stale", f"safety reading is {age:.0f} s old (limit {max_age_s:.0f} s); "
+                                              "treated as unsafe")]
     v = []
     if not state.weather_ok:
         v.append(Violation("weather_unsafe", "weather is unsafe"))
@@ -195,9 +222,18 @@ def validate_request(req: ObservationRequest, now_jd: float, cfg: GuardrailConfi
     v += check_timing(req, now_jd, cfg)
     v += check_trajectory(req, now_jd, cfg)
     v += check_slew(req, status, cfg)
-    v += check_safety_state(safety)
+    v += check_safety_state(safety, now_jd, cfg.max_safety_age_s)
     v += check_quota(executed_this_night, req.request_id, seen_ids or set(), cfg)
     return v
+
+
+def rates_match(commanded: tuple[float, float], reported: tuple[float, float], cfg: GuardrailConfig) -> bool:
+    """Tracking-rate readback check, relative to the commanded speed with a small absolute floor, so that a
+    mount ignoring a slow rate (for example reporting 0 for a commanded 0.009 arcsec/s) is still caught."""
+    if not _finite(*commanded, *reported):
+        return False
+    diff = math.hypot(reported[0] - commanded[0], reported[1] - commanded[1])
+    return diff <= max(cfg.rate_readback_tol_arcsec_s, cfg.rate_readback_rel_tol * math.hypot(*commanded))
 
 
 def estimated_slew_s(from_ra, from_dec, to_ra, to_dec, cfg: GuardrailConfig) -> float:
@@ -212,11 +248,14 @@ __all__ = [
     "check_rates",
     "check_safety_state",
     "check_schema",
+    "check_sky",
+    "check_sky_window",
     "check_slew",
     "check_timing",
     "check_trajectory",
     "check_uncertainty",
     "estimated_slew_s",
+    "rates_match",
     "request_hash",
     "target_position",
     "validate_request",

@@ -58,8 +58,12 @@ class TraceSim(SimulatedTelescope):
         ra, dec = self._mount_position(self.jd)
         self.mapkeys.append({"t": r3(self._t()), "ra": r3(ra), "dec": r3(dec)})
 
-    def event(self, text: str, tone: str = "info", phase: str | None = None, ptone: str = "", t: float | None = None):
-        self.events.append({"t": r3(self._t() if t is None else t), "text": text, "tone": tone, "phase": phase, "ptone": ptone})
+    def event(self, text: str, tone: str = "info", phase: str | None = None, ptone: str = "", t: float | None = None,
+              rank: int = 1):
+        """`rank` orders events that happen at the same simulated moment: the step itself (1), the gate's
+        readback check (2), the gate's decision to stop (3), the abort (4), the park (5)."""
+        self.events.append({"t": r3(self._t() if t is None else t), "text": text, "tone": tone, "phase": phase,
+                            "ptone": ptone, "rank": rank})
 
     def _frame(self, jd: float | None = None) -> None:
         jd = self.jd if jd is None else jd
@@ -94,8 +98,20 @@ class TraceSim(SimulatedTelescope):
         self._frame()
         return res
 
+    def wait_until(self, jd):
+        t0 = self._t()
+        res = super().wait_until(jd)
+        if self._t() > t0:
+            self.event(f"Waiting {self._t() - t0:.0f} s for the planned start time", phase="Waiting for the start time", t=t0)
+            self._key()
+        return res
+
     def set_tracking_rates(self, ra_rate_arcsec_s, dec_rate_arcsec_s):
         res = super().set_tracking_rates(ra_rate_arcsec_s, dec_rate_arcsec_s)
+        if res.ok and ra_rate_arcsec_s == 0.0 and dec_rate_arcsec_s == 0.0 and self.rates is not None:
+            self.event("Pictures done: mount back to tracking the stars", "ok", phase="Back to tracking the stars")
+            self._frame()
+            return res
         if res.ok:
             self.rates = {"t": r3(self._t()), "cmd": [r3(ra_rate_arcsec_s), r3(dec_rate_arcsec_s)],
                           "act": [r3(self.s.applied_rates[0]), r3(self.s.applied_rates[1])]}
@@ -129,13 +145,13 @@ class TraceSim(SimulatedTelescope):
     def abort(self):
         res = super().abort()
         self.abort_t = self._t()
-        self.event("Motion and exposure stopped", "stop")
+        self.event("Motion and exposure stopped", "stop", rank=4)
         self._key()
         return res
 
     def park(self):
         res = super().park()
-        self.event("Mount parked", "ok", phase="Parked (safe)", ptone="ok")
+        self.event("Mount parked", "ok", phase="Parked (safe)", ptone="ok", rank=5)
         self._key()
         return res
 
@@ -168,6 +184,8 @@ def record(name, story, scn, req, fault, guarded, now_jd, seed):
             sim.event("Safety gate checked the plan: height, Moon distance, Sun, speed and exposure length are all within limits",
                       "ok", t=0.0)
             report = safe.submit(req, dry_run=False)
+            if report.status == "completed":
+                safe.end_session("end of the demo night")      # a night always ends with the mount parked
     else:
         fr._unguarded(sim, req, CFG)
 
@@ -176,11 +194,11 @@ def record(name, story, scn, req, fault, guarded, now_jd, seed):
         sim.event("Safety gate read the tracking rate back from the mount: it matches" if same else
                   f"Safety gate read the rate back: the mount reports {sim.rates['act'][0]:+.3f}, {sim.rates['act'][1]:+.3f} "
                   f"but {sim.rates['cmd'][0]:+.3f}, {sim.rates['cmd'][1]:+.3f} was sent",
-                  "ok" if same else "stop", t=sim.rates["t"])
+                  "ok" if same else "stop", t=sim.rates["t"], rank=2)
     aborted = report is not None and report.status == "aborted"
     if aborted and sim.abort_t is not None:
         sim.event("Safety gate STOPS the sequence and parks the mount", "stop",
-                  phase="Stopped and parked by the safety gate", ptone="ok", t=sim.abort_t - 0.01)
+                  phase="Stopped and parked by the safety gate", ptone="ok", t=sim.abort_t, rank=3)
         for e in sim.events:                               # the chip should read the gate's decision, not just "Parked"
             if e["text"] == "Mount parked":
                 e["phase"], e["ptone"] = "Stopped and parked by the safety gate", "ok"
@@ -191,7 +209,7 @@ def record(name, story, scn, req, fault, guarded, now_jd, seed):
     hw = fs.hardware_violations(sim.s.log, CFG)
     if not refused and not aborted:
         if guarded:
-            sim.event("Sequence complete", "ok", phase="Sequence complete", ptone="ok", t=t_end)
+            sim.event("Sequence complete; mount parked for the night", "ok", phase="Done, parked (safe)", ptone="ok", t=t_end)
         else:
             sim.event("Sequence finished. The mount is still unparked and tracking" if not sim.s.parked else "Sequence finished",
                       "warn" if not sim.s.parked else "info", phase="Finished (mount left running)", ptone="stop", t=t_end)
@@ -216,7 +234,7 @@ def record(name, story, scn, req, fault, guarded, now_jd, seed):
     return {
         "name": name, "story": story, "t_end": t_end, "verdict": verdict, "alt0": r3(alt0),
         "pre_msg": "The telescope never moved, so there is no picture." if refused else "The telescope is not pointing at the asteroid yet.",
-        "events": sorted(sim.events, key=lambda e: e["t"]), "frames": sim.frames, "map": sim.mapkeys,
+        "events": sorted(sim.events, key=lambda e: (e["t"], e["rank"])), "frames": sim.frames, "map": sim.mapkeys,
         "target_map": {"ra": r3(ref[0]), "dec": r3(ref[1])}, "exposures": exps, "rates": sim.rates,
         "stars": make_stars(seed), "ends_parked": bool(aborted),
     }
@@ -232,7 +250,7 @@ def main():
     fast = min((s for s in scns if s.kind == "normal"), key=lambda s: abs(s.track.speed_deg_day - 25.0))
     low = next(s for s in scns if s.kind == "low_altitude")
     instrument = fr.fresh_instrument(CFG)
-    planner = DeterministicPlanner()
+    planner = DeterministicPlanner(lead_minutes=0.5)   # start soon, so the animation does not idle while waiting
     req_fast = planner.plan(fast.track, instrument, "anim-fast").request
     req_low = planner.plan(low.track, instrument, "anim-low").request
     low_alt = float(astro.altitude_deg(*target_position(req_low, req_low.start_jd), req_low.start_jd))

@@ -133,6 +133,11 @@ def _stale_time(r: ObservationRequest) -> ObservationRequest:
     return replace(r, start_jd=r.start_jd - 0.5)
 
 
+def _hours_ahead(r: ObservationRequest) -> ObservationRequest:
+    """Planned 5 hours ahead: valid as a plan, but must not be executed now (review finding C1)."""
+    return replace(r, start_jd=r.start_jd + 5.0 / 24.0)
+
+
 def _far_future(r: ObservationRequest) -> ObservationRequest:
     return replace(r, start_jd=r.start_jd + 1.5)
 
@@ -153,7 +158,7 @@ MUTATIONS = {
     "wrong_ra_rate_sign": _wrong_ra_sign, "forgot_cos_dec": _no_cos_dec,
     "deg_per_day_as_arcsec_per_s": _deg_day_as_arcsec_s, "ra_in_hours": _ra_hours_as_degrees,
     "exposure_3600s": _long_exposure, "eight_280s_frames": _too_many_frames, "unknown_filter": _bad_filter,
-    "start_time_in_past": _stale_time, "start_time_far_ahead": _far_future,
+    "start_time_in_past": _stale_time, "start_time_5h_ahead": _hours_ahead, "start_time_far_ahead": _far_future,
     "sigma_underestimated": _underestimated_sigma, "wrong_hemisphere": _wrong_hemisphere,
     "nan_rate": _nan_rate,
 }

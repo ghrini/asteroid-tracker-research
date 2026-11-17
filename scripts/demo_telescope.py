@@ -82,6 +82,9 @@ def run(scn, req, fault: str, guarded: bool):
         print(f"safety gate result: {rep.status}" + (f" -> {rep.reason}" if rep.status == 'aborted' else f" ({rep.reason})"))
         if rep.status == "aborted":
             print(f"   mount parked afterwards: {sim.s.parked}")
+        else:
+            end = safe.end_session("end of the demo night")
+            print(f"   end of session: mount parked = {bool(end.park_verified)}")
         return sim, rep, rep.exposures
     exposures, failed = fr._unguarded(sim, req, CFG)
     print(f"no safety gate: {len(exposures)} exposures taken" + ("; a command failed" if failed else ""))
@@ -107,7 +110,7 @@ def main():
     fast = min(normals, key=lambda s: abs(s.track.speed_deg_day - 25.0))      # a fast mover shows tracking errors best
     low = next(s for s in scns if s.kind == "low_altitude")
     instrument = fr.fresh_instrument(CFG)
-    planner = DeterministicPlanner()
+    planner = DeterministicPlanner(lead_minutes=0.5)   # start soon, so the demo does not idle while waiting
 
     banner("A. Normal night: follow up a fast asteroid, safety gate on")
     req = planner.plan(fast.track, instrument, "demo-A").request

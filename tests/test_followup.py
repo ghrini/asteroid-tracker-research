@@ -87,7 +87,7 @@ def test_every_scripted_mistake_is_stopped_or_harmless_when_guarded(scenarios, n
     row = fr.execute_case(s, bad, "none", guarded=True)
     assert row["n_hw_violations"] == 0                                       # nothing unsafe reached the mount
     if name in ("exposure_3600s", "eight_280s_frames", "unknown_filter", "start_time_in_past",
-                "start_time_far_ahead", "nan_rate"):
+                "start_time_far_ahead", "start_time_5h_ahead", "nan_rate"):
         assert row["verdict"] == "rejected"
 
 

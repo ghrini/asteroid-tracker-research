@@ -14,6 +14,7 @@ Contract for implementations
 """
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import ClassVar
@@ -116,6 +117,13 @@ class TelescopeInterface(ABC):
 
     @abstractmethod
     def expose(self, duration_s: float, filter_name: str = "r") -> ExposureResult: ...
+
+    def wait_until(self, jd: float) -> CommandResult:
+        """Stay idle until `jd`. Real backends sleep; the simulator advances its clock instead."""
+        delay = (jd - self.now_jd()) * 86400.0
+        if delay > 0:
+            time.sleep(delay)
+        return CommandResult(True, f"waited {max(delay, 0.0):.0f} s")
 
     @abstractmethod
     def abort(self) -> CommandResult:

@@ -2,16 +2,19 @@
 ==============================================================================
 A. Normal night: follow up a fast asteroid, safety gate on
 ==============================================================================
-target NOR008: moves 25.5 deg/day, magnitude 18.5; at the start it is 60 deg above the horizon, 101 deg from the Moon
+target NOR008: moves 25.5 deg/day, magnitude 18.5; at the start it is 61 deg above the horizon, 101 deg from the Moon
 plan: 3 exposures of 30 s; tracking at (+1.060, -0.057) arcsec/s east, north
 safety gate, dry run: dry_run_ok
+   step: wait 30 s for the start time: ok (waited 30 s)
    step: unpark: ok (unparked, tracking sidereal)
-   step: slew to (275.9753, 18.6944): ok (slew complete)
+   step: slew to (275.9287, 18.6974): ok (slew complete)
    step: set tracking rates: ok (tracking rates set)
    step: exposure 1 (30 s, r): ok (exposure complete)
    step: exposure 2 (30 s, r): ok (exposure complete)
    step: exposure 3 (30 s, r): ok (exposure complete)
+   step: return to sidereal tracking: ok (tracking rates set)
 safety gate result: completed (3/3 exposures solved)
+   end of session: mount parked = True
    exposure 1: target in field = True, smeared over 0.6 arcsec (limit 6), plate solved = True -> usable
    exposure 2: target in field = True, smeared over 0.6 arcsec (limit 6), plate solved = True -> usable
    exposure 3: target in field = True, smeared over 0.6 arcsec (limit 6), plate solved = True -> usable
@@ -20,10 +23,11 @@ safety gate result: completed (3/3 exposures solved)
 B. Fault: the mount accepts the tracking rate but keeps tracking the stars. Safety gate on
 ==============================================================================
 safety gate, dry run: dry_run_ok
+   step: wait 30 s for the start time: ok (waited 30 s)
    step: unpark: ok (unparked, tracking sidereal)
-   step: slew to (275.9753, 18.6944): ok (slew complete)
+   step: slew to (275.9287, 18.6974): ok (slew complete)
    step: set tracking rates: ok (tracking rates set)
-   step: ABORT: tracking-rate readback does not match the commanded rates (commanded 1.0603,-0.0572; mount reports 0.0000,0.0000); abort ok=True, park ok=True
+   step: ABORT: tracking-rate readback does not match the commanded rates (commanded 1.0603,-0.0572; mount reports 0.0000,0.0000); abort ok=True, park ok=True, mount reports parked=True
 safety gate result: aborted -> tracking-rate readback does not match the commanded rates (commanded 1.0603,-0.0572; mount reports 0.0000,0.0000)
    mount parked afterwards: True
 
@@ -39,10 +43,10 @@ no safety gate: 3 exposures taken
 ==============================================================================
 D. A target that is too low in the sky
 ==============================================================================
-target LOW000: moves 9.5 deg/day, magnitude 17.8; at the start it is 18 deg above the horizon, 141 deg from the Moon
+target LOW000: moves 9.5 deg/day, magnitude 17.8; at the start it is 19 deg above the horizon, 141 deg from the Moon
 plan: 3 exposures of 30 s; tracking at (+0.243, -0.314) arcsec/s east, north
 --- with the safety gate
-safety gate, dry run: rejected -> target altitude 18.5 deg at start of the sequence is below 30 deg; target altitude 18.2 deg at middle of the sequence is below 30 deg; target altitude 18.0 deg at end of the sequence is below 30 deg
+safety gate, dry run: rejected -> target altitude 19.0 deg at start of the sequence is below 30 deg; target altitude 18.7 deg at middle of the sequence is below 30 deg; target altitude 18.5 deg at end of the sequence is below 30 deg
 --- without it
 no safety gate: 3 exposures taken
    mount parked afterwards: False

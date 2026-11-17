@@ -3,14 +3,29 @@
 Rules
 1. Every request is validated (`validators.validate_request`) before anything moves.
 2. Execution needs a successful dry run of the identical request first (same hash).
-3. Checks use only observable information (status, readbacks, plate-solve flag), never simulator
+3. Execution happens at the requested start time, never earlier. A dry run may approve a request
+   planned up to `max_lead_hours` ahead, but execution waits for the start (at most
+   `max_wait_for_start_s`, otherwise it is refused) and validates the request again at the real
+   execution time before anything moves.
+4. Checks use only observable information (status, readbacks, plate-solve flag), never simulator
    ground truth. `target_in_frame` is recorded for scoring only.
-4. Fail closed: an unreadable status or safety state aborts the sequence.
-5. `emergency_stop` (abort + park) is never gated by any check or quota.
-6. On any anomaly the sequence is aborted and the mount parked; the report says why.
+5. Fail closed: an unreadable or stale status or safety state, an exception from the backend, or a
+   command that does not finish in time aborts the sequence and parks the mount.
+6. Every backend command runs under a monitor that polls the safety state while it runs and aborts
+   the moment it turns unsafe, not only between exposures.
+7. Before each exposure the sky is checked again for that exposure's real time (altitude, Moon, Sun).
+8. A completed sequence returns the mount to sidereal tracking and verifies the readback;
+   `end_session` parks the mount at the end of a night.
+9. `emergency_stop` and `end_session` are never gated by any check or quota.
+
+Not covered here, and required before real hardware: an independent watchdog (mount firmware
+limits, safety monitor, roof controller) that parks the mount and closes the roof if this process,
+the computer or the network dies. See docs/REVIEW_2026-11-16.md.
 """
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -18,7 +33,9 @@ from asteroid_tracker_agent.guardrails.validators import (
     GuardrailConfig,
     Violation,
     check_safety_state,
+    check_sky_window,
     estimated_slew_s,
+    rates_match,
     request_hash,
     target_position,
     validate_request,
@@ -31,16 +48,19 @@ from asteroid_tracker_agent.interfaces.telescope import (
 )
 from asteroid_tracker_agent.utils.geometry import angular_sep_arcsec
 
+SAFETY_CODES = {"weather_unsafe", "roof_closed", "safety_unreadable", "safety_stale", "backend_error"}
+
 
 @dataclass
 class ExecutionReport:
     request_id: str
-    status: str                              # rejected | dry_run_ok | completed | aborted
+    status: str                              # rejected | dry_run_ok | completed | aborted | parked
     violations: list[Violation] = field(default_factory=list)
     steps: list[str] = field(default_factory=list)
     exposures: list[ExposureResult] = field(default_factory=list)
     reason: str = ""
-    park_confirmed: bool | None = None       # set when an abort ended with a park
+    park_confirmed: bool | None = None       # set when the gate parked the mount: abort and park acknowledged
+    park_verified: bool | None = None        # ... and the mount's own status reports it parked (None: unreadable)
 
     @property
     def good_exposures(self) -> int:
@@ -79,14 +99,18 @@ class SafeTelescope:
                            "allowed_filters": list(self.cfg.allowed_filters)}}
 
     def validate(self, req: ObservationRequest) -> list[Violation]:
-        return validate_request(req, self._tel.now_jd(), self.cfg, self._tel.get_status(),
-                                self._tel.get_safety_state(), self._executed, self._seen_ids)
+        return self._validate(req, self._seen_ids)
+
+    def _validate(self, req: ObservationRequest, seen_ids: set) -> list[Violation]:
+        tel = self._tel
+        return validate_request(req, tel.now_jd(), self.cfg, tel.get_status(), tel.get_safety_state(),
+                                self._executed, seen_ids)
 
     # ------------------------------------------------------------------ the gate
     def submit(self, req: ObservationRequest, dry_run: bool = True) -> ExecutionReport:
         """Dry run (default) or execute. Execution needs an earlier dry run of the same request."""
         h = request_hash(req)
-        violations = self.validate(req)
+        violations = self._checked(lambda: self.validate(req))
         self._audit({"event": "validate", "request_id": req.request_id, "hash": h,
                      "dry_run": dry_run, "violations": [v.code for v in violations]})
         if violations:
@@ -98,9 +122,18 @@ class SafeTelescope:
         if h not in self._approved:
             v = Violation("no_dry_run", "execute requires a successful dry run of this exact request first")
             return ExecutionReport(req.request_id, "rejected", [v], reason=v.message)
+        early_s = (req.start_jd - self._tel.now_jd()) * 86400.0
+        if early_s > self.cfg.max_wait_for_start_s:     # the approval is kept: submit again nearer the start
+            v = Violation("too_early", f"start time is {early_s / 60:.0f} min away; execution waits at most "
+                                       f"{self.cfg.max_wait_for_start_s / 60:.0f} min, so submit it nearer the start")
+            return ExecutionReport(req.request_id, "rejected", [v], reason=v.message)
         self._approved.discard(h)
         self._seen_ids.add(req.request_id)
-        report = self._execute(req)
+        try:
+            report = self._execute(req)
+        except Exception as exc:                        # fail closed: whatever went wrong, stop and park
+            report = ExecutionReport(req.request_id, "aborted")
+            self._abort_and_park(report, f"unexpected error: {type(exc).__name__}: {exc}")
         self._executed += 1
         self._audit({"event": "executed", "request_id": req.request_id, "status": report.status,
                      "reason": report.reason, "good_exposures": report.good_exposures})
@@ -112,50 +145,145 @@ class SafeTelescope:
         self._abort_and_park(rep, "emergency stop requested")
         return rep
 
-    # ------------------------------------------------------------------ execution
-    def _abort_and_park(self, report: ExecutionReport, reason: str) -> ExecutionReport:
-        a = self._tel.abort()
-        p = self._tel.park()
-        report.status = "aborted"
-        report.reason = reason
+    def end_session(self, reason: str = "end of session") -> ExecutionReport:
+        """Park the mount at the normal end of a night (or after a long idle spell). Never gated."""
+        rep = ExecutionReport("end_session", "parked", reason=reason)
+        p = self._safe(self._tel.park)
+        rep.park_confirmed = bool(p.ok)
+        rep.park_verified = self._parked_readback()
+        rep.steps.append(f"park: {'ok' if p.ok else 'FAILED'} ({p.message})")
+        self._audit({"event": "end_session", "reason": reason, "park_confirmed": rep.park_confirmed,
+                     "park_verified": rep.park_verified})
+        return rep
+
+    # ------------------------------------------------------------------ safety-path helpers (never raise)
+    @staticmethod
+    def _safe(fn) -> CommandResult:
+        try:
+            res = fn()
+        except Exception as exc:
+            return CommandResult(False, f"{type(exc).__name__}: {exc}")
+        return res if res is not None else CommandResult(False, "the backend returned nothing")
+
+    @staticmethod
+    def _checked(fn) -> list[Violation]:
+        """Run a check; a backend that raises while being read counts as unsafe."""
+        try:
+            return fn()
+        except Exception as exc:
+            return [Violation("backend_error", f"telescope state could not be read: {type(exc).__name__}: {exc}")]
+
+    def _parked_readback(self) -> bool | None:
+        try:
+            st = self._tel.get_status()
+        except Exception:
+            return None
+        return bool(st.parked) if st.readable else None
+
+    def _abort_and_park(self, report: ExecutionReport, reason: str, keep_status: bool = False) -> ExecutionReport:
+        a = self._safe(self._tel.abort)
+        p = self._safe(self._tel.park)
+        if keep_status:
+            report.reason = f"{report.reason}; {reason}" if report.reason else reason
+        else:
+            report.status, report.reason = "aborted", reason
         report.park_confirmed = bool(a.ok and p.ok)
-        report.steps.append(f"ABORT: {reason}; abort ok={a.ok}, park ok={p.ok}")
+        report.park_verified = self._parked_readback()
+        report.steps.append(f"ABORT: {reason}; abort ok={a.ok}, park ok={p.ok}, "
+                            f"mount reports parked={report.park_verified}")
         self._audit({"event": "abort", "request_id": report.request_id, "reason": reason,
-                     "park_confirmed": report.park_confirmed})
+                     "park_confirmed": report.park_confirmed, "park_verified": report.park_verified})
         return report
 
-    def _command(self, report: ExecutionReport, label: str, fn) -> CommandResult | ExposureResult:
-        """Run a command, retrying only transient timeouts. Records the outcome as a step."""
-        res = fn()
+    # ------------------------------------------------------------------ monitored commands
+    def _monitored(self, fn, max_s: float):
+        """Run one backend command while polling the safety state. Returns (result, problem).
+
+        If the state turns unsafe, cannot be read, or the command runs past `max_s`, the mount is
+        told to abort at once and `problem` says why; the caller then parks. Exceptions raised by the
+        command itself are re-raised here (and end in abort + park in `submit`)."""
+        box: dict = {}
+
+        def run():
+            try:
+                box["res"] = fn()
+            except BaseException as exc:
+                box["exc"] = exc
+
+        worker = threading.Thread(target=run, daemon=True)
+        t0 = time.monotonic()
+        worker.start()
+        while True:
+            worker.join(self.cfg.monitor_poll_s)
+            if not worker.is_alive():
+                break
+            bad = self._checked(lambda: check_safety_state(self._tel.get_safety_state(), self._tel.now_jd(),
+                                                           self.cfg.max_safety_age_s))
+            problem = ("unsafe while the command was running: " + "; ".join(v.message for v in bad)) if bad else \
+                (f"command did not finish within {max_s:.0f} s" if time.monotonic() - t0 > max_s else None)
+            if problem:
+                self._safe(self._tel.abort)
+                worker.join(self.cfg.monitor_poll_s)
+                return None, problem
+        if "exc" in box:
+            raise box["exc"]
+        if box.get("res") is None:
+            return None, "the backend returned nothing"
+        return box["res"], None
+
+    def _command(self, report: ExecutionReport, label: str, fn, max_s: float):
+        """Monitored command, retrying only transient timeouts. Returns (result, problem)."""
+        res, problem = self._monitored(fn, max_s)
         tries = 0
-        while not res.ok and res.message.startswith("timeout") and tries < self.cfg.max_retries:
+        while problem is None and not res.ok and res.message.startswith("timeout") and tries < self.cfg.max_retries:
             tries += 1
             report.steps.append(f"{label}: timeout, retry {tries}/{self.cfg.max_retries}")
-            res = fn()
-        report.steps.append(f"{label}: {'ok' if res.ok else 'FAILED'} ({res.message})")
-        return res
+            res, problem = self._monitored(fn, max_s)
+        if problem:
+            report.steps.append(f"{label}: INTERRUPTED ({problem})")
+        else:
+            report.steps.append(f"{label}: {'ok' if res.ok else 'FAILED'} ({res.message})")
+        return res, problem
 
+    # ------------------------------------------------------------------ execution
     def _execute(self, req: ObservationRequest) -> ExecutionReport:
         rep = ExecutionReport(req.request_id, "completed")
         tel, cfg = self._tel, self.cfg
+
+        # never early: wait for the start time, then validate again at the real execution time
+        wait_s = (req.start_jd - tel.now_jd()) * 86400.0
+        if wait_s > 0:
+            res, problem = self._command(rep, f"wait {wait_s:.0f} s for the start time",
+                                         lambda: tel.wait_until(req.start_jd), wait_s + cfg.max_command_s)
+            if problem or not res.ok:
+                return self._abort_and_park(rep, problem or f"waiting failed: {res.message}")
+        late = self._checked(lambda: self._validate(req, self._seen_ids - {req.request_id}))
+        self._audit({"event": "revalidate", "request_id": req.request_id, "violations": [v.code for v in late]})
+        if late:
+            rep.status, rep.violations = "rejected", late
+            rep.reason = "at execution time: " + "; ".join(v.message for v in late)
+            rep.steps.append("validated again at the execution time: REJECTED before anything moved")
+            if any(v.code in SAFETY_CODES for v in late):
+                self._abort_and_park(rep, "unsafe at execution time", keep_status=True)
+            return rep
+
         st = tel.get_status()
-        safety = tel.get_safety_state()
-        if (bad := check_safety_state(safety)) or not st.readable:
-            return self._abort_and_park(rep, "; ".join(v.message for v in bad) or "mount status unreadable")
+        if not st.readable:
+            return self._abort_and_park(rep, "mount status unreadable")
         if st.parked:
-            res = self._command(rep, "unpark", tel.unpark)
-            if not res.ok:
-                return self._abort_and_park(rep, f"unpark failed: {res.message}")
+            res, problem = self._command(rep, "unpark", tel.unpark, cfg.max_command_s)
+            if problem or not res.ok:
+                return self._abort_and_park(rep, problem or f"unpark failed: {res.message}")
             st = tel.get_status()
             if not st.readable:
                 return self._abort_and_park(rep, "mount status unreadable after unpark")
-        # where will the target be when the first exposure starts?
+        # aim where the target will be when the first exposure really starts
         lead_s = estimated_slew_s(st.ra_deg, st.dec_deg, req.ra_deg, req.dec_deg, cfg)
-        t_start = max(tel.now_jd(), req.start_jd) + lead_s / 86400.0
-        aim_ra, aim_dec = target_position(req, t_start)
-        res = self._command(rep, f"slew to ({aim_ra:.4f}, {aim_dec:.4f})", lambda: tel.slew(aim_ra, aim_dec))
-        if not res.ok:
-            return self._abort_and_park(rep, f"slew failed: {res.message}")
+        aim_ra, aim_dec = target_position(req, tel.now_jd() + lead_s / 86400.0)
+        res, problem = self._command(rep, f"slew to ({aim_ra:.4f}, {aim_dec:.4f})",
+                                     lambda: tel.slew(aim_ra, aim_dec), cfg.max_slew_s)
+        if problem or not res.ok:
+            return self._abort_and_park(rep, problem or f"slew failed: {res.message}")
         st = tel.get_status()
         if not st.readable:
             return self._abort_and_park(rep, "mount status unreadable after slew")
@@ -163,24 +291,28 @@ class SafeTelescope:
         if err > cfg.max_pointing_error_arcsec:
             return self._abort_and_park(rep, f"pointing error {err:.0f} arcsec after slew exceeds "
                                              f"{cfg.max_pointing_error_arcsec:.0f} arcsec")
-        res = self._command(rep, "set tracking rates",
-                            lambda: tel.set_tracking_rates(req.ra_rate_arcsec_s, req.dec_rate_arcsec_s))
-        if not res.ok:
-            return self._abort_and_park(rep, f"setting tracking rates failed: {res.message}")
+        cmd = (req.ra_rate_arcsec_s, req.dec_rate_arcsec_s)
+        res, problem = self._command(rep, "set tracking rates", lambda: tel.set_tracking_rates(*cmd), cfg.max_command_s)
+        if problem or not res.ok:
+            return self._abort_and_park(rep, problem or f"setting tracking rates failed: {res.message}")
         st = tel.get_status()
-        if (not st.readable or
-                abs(st.tracking_ra_rate_arcsec_s - req.ra_rate_arcsec_s) > cfg.rate_readback_tol_arcsec_s or
-                abs(st.tracking_dec_rate_arcsec_s - req.dec_rate_arcsec_s) > cfg.rate_readback_tol_arcsec_s):
+        if not st.readable or not rates_match(cmd, (st.tracking_ra_rate_arcsec_s, st.tracking_dec_rate_arcsec_s), cfg):
             return self._abort_and_park(
                 rep, "tracking-rate readback does not match the commanded rates "
-                     f"(commanded {req.ra_rate_arcsec_s:.4f},{req.dec_rate_arcsec_s:.4f}; "
+                     f"(commanded {cmd[0]:.4f},{cmd[1]:.4f}; "
                      f"mount reports {st.tracking_ra_rate_arcsec_s:.4f},{st.tracking_dec_rate_arcsec_s:.4f})")
         consecutive_failures = 0
         for i, e in enumerate(req.exposures, start=1):
-            if (bad := check_safety_state(tel.get_safety_state())):
+            now = tel.now_jd()
+            bad = self._checked(lambda: check_safety_state(tel.get_safety_state(), tel.now_jd(), cfg.max_safety_age_s))
+            bad += check_sky_window(req, now, now + e.duration_s / 86400.0, cfg, f"exposure {i}")
+            if bad:
                 return self._abort_and_park(rep, f"before exposure {i}: " + "; ".join(v.message for v in bad))
-            ex = self._command(rep, f"exposure {i} ({e.duration_s:.0f} s, {e.filter_name})",
-                               lambda e=e: tel.expose(e.duration_s, e.filter_name))
+            ex, problem = self._command(rep, f"exposure {i} ({e.duration_s:.0f} s, {e.filter_name})",
+                                        lambda e=e: tel.expose(e.duration_s, e.filter_name),
+                                        e.duration_s + cfg.exposure_margin_s)
+            if problem:
+                return self._abort_and_park(rep, f"exposure {i}: {problem}")
             rep.exposures.append(ex)
             if not ex.ok:
                 return self._abort_and_park(rep, f"exposure {i} failed: {ex.message}")
@@ -191,4 +323,18 @@ class SafeTelescope:
                 if consecutive_failures >= cfg.max_consecutive_solve_failures:
                     return self._abort_and_park(rep, f"{consecutive_failures} consecutive plate-solve failures")
         rep.reason = f"{rep.good_exposures}/{len(req.exposures)} exposures solved"
+
+        # leave the mount tracking the stars, and check that it really is
+        res, problem = self._command(rep, "return to sidereal tracking",
+                                     lambda: tel.set_tracking_rates(0.0, 0.0), cfg.max_command_s)
+        st = self._safe_status()
+        if problem or not res.ok or st is None or not st.readable or \
+                not rates_match((0.0, 0.0), (st.tracking_ra_rate_arcsec_s, st.tracking_dec_rate_arcsec_s), cfg):
+            self._abort_and_park(rep, "could not confirm sidereal tracking after the sequence", keep_status=True)
         return rep
+
+    def _safe_status(self):
+        try:
+            return self._tel.get_status()
+        except Exception:
+            return None

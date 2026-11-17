@@ -2,7 +2,9 @@
 
 Contains only what the blind pipeline knew (detections, fitted motion, photometry, ambiguity,
 local density). No label, no truth, no known-object cross-match. The same underlying numbers feed
-the non-LLM baselines, so every method is judged on identical information.
+the non-LLM baselines, which also get a few alert fields left out here (ndethist, scorr, nbad, nneg, pair
+score); retraining on the case-file information only gave the same baseline result. `tracklet_id` happens
+to correlate with the linker's pair score and should be dropped from the next case-file version.
 """
 from __future__ import annotations
 

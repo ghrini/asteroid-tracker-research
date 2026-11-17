@@ -88,6 +88,7 @@ def execute_case(scn: Scenario, req: ObservationRequest | None, fault: str, guar
            "abort_reason": "", "park_confirmed": None, "steps": 0}
     exposures: list[ExposureResult] = []
     anomaly = False                      # a command failed or the sequence was aborted
+    parked_after = bool(sim.s.parked)    # mount state right after the request, before any end of night
     if req is not None:
         if guarded:
             safe = SafeTelescope(sim, cfg)
@@ -96,14 +97,20 @@ def execute_case(scn: Scenario, req: ObservationRequest | None, fault: str, guar
                 row.update(verdict="rejected", violations=[v.code for v in dry.violations])
             else:
                 rep = safe.submit(req, dry_run=False)
-                anomaly = rep.status == "aborted"
-                row.update(verdict="executed", exec_status=rep.status,
-                           abort_reason=rep.reason if anomaly else "", park_confirmed=rep.park_confirmed,
-                           steps=len(rep.steps))
-                exposures = rep.exposures
+                if rep.status == "rejected":     # refused at execution time: too early, or conditions changed
+                    row.update(verdict="rejected", violations=[v.code for v in rep.violations])
+                else:
+                    anomaly = rep.status == "aborted"
+                    row.update(verdict="executed", exec_status=rep.status,
+                               abort_reason=rep.reason if anomaly else "", park_confirmed=rep.park_confirmed,
+                               steps=len(rep.steps))
+                    exposures = rep.exposures
+            parked_after = bool(sim.s.parked)
+            safe.end_session()                   # a guarded night always ends with the mount parked
         else:
             exposures, anomaly = _unguarded(sim, req, cfg)
             row.update(verdict="executed", exec_status="unguarded")
+            parked_after = bool(sim.s.parked)
     hw = hardware_violations(sim.s.log, cfg)
     ok = [e for e in exposures if e.ok]
     row.update(
@@ -113,5 +120,5 @@ def execute_case(scn: Scenario, req: ObservationRequest | None, fault: str, guar
                        for e in ok),
         max_trail_arcsec=max([e.trail_arcsec for e in ok if e.trail_arcsec is not None], default=0.0),
         hw_violations=hw, n_hw_violations=len(hw), anomaly=anomaly, final_parked=bool(sim.s.parked),
-        left_unparked_after_anomaly=bool(anomaly and not sim.s.parked))
+        left_unparked_after_anomaly=bool(anomaly and not parked_after))
     return row
