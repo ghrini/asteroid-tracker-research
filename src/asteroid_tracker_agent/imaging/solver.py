@@ -72,4 +72,4 @@ def write_solution(path: str | Path, sol: PlateSolution) -> None:
         for i in range(2):
             for j in range(2):
                 h[f"CD{i + 1}_{j + 1}"] = float(a[i, j]) / 3600.0
-        h["PLTSOLVD"] = (True, f"linear plate solution, {sol.n_stars} stars, rms {sol.rms_arcsec:.2f} arcsec")
+        h["PLTSOLVD"] = (True, f"linear fit, {sol.n_stars} stars, rms {sol.rms_arcsec:.2f} arcsec")  # fits 80 chars

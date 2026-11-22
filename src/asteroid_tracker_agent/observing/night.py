@@ -14,11 +14,14 @@
    inside a visit, but about 20 arcsec between visits). An object detected in two or more visits is
    "confirmed"; one detected in a single visit is a "candidate" (fast objects that left the field, or a chance
    alignment; not yet checked).
-4. Outputs for any software: objects.csv (one line per object), measurements.csv (one line per position),
-   report.psv (ADES, TEST ONLY: confirmed objects; never sent anywhere), night_log.jsonl, summary.json.
+4. `identify_objects` asks a source of known objects (JPL Small-Body Identification, or the simulation's)
+   which found objects are known asteroids: known / possibly_known / ambiguous / unknown / unchecked
+   (`observing/known.py`). "unknown" is not "new": the Minor Planet Center decides.
+5. Outputs for any software: objects.csv (one line per object, with the identification), measurements.csv
+   (one line per position), report.psv (ADES, TEST ONLY: confirmed objects, with the designation of the
+   "known" ones; never sent anywhere), night_log.jsonl, summary.json.
 
-Not done here: checking which objects are already known (JPL Small-Body Identification) before calling
-anything new, and orbit fitting. No LLM is involved.
+Not done here: orbit fitting. No LLM is involved.
 """
 from __future__ import annotations
 
@@ -35,6 +38,12 @@ from asteroid_tracker_agent.imaging import pipeline
 from asteroid_tracker_agent.imaging.projection import radec_to_std
 from asteroid_tracker_agent.interfaces.solving_telescope import CatalogFor
 from asteroid_tracker_agent.interfaces.telescope import Exposure, ObservationRequest
+from asteroid_tracker_agent.observing.known import (
+    IDENT_COLUMNS,
+    IdentifyConfig,
+    KnownObjectSource,
+    identify,
+)
 from asteroid_tracker_agent.observing.loop import observe_and_measure
 from asteroid_tracker_agent.pipeline import ades
 from asteroid_tracker_agent.utils import astro
@@ -124,8 +133,10 @@ def choose_fields(site: astro.Site, jd: float, n: int = 3, hours: float = 2.0, m
 # ------------------------------------------------------------------ the night
 def run_night(safe: SafeTelescope, fields: list[Field], catalog_for: CatalogFor, out_dir: str | Path,
               cfg: NightConfig | None = None, night_end_jd: float | None = None,
-              imaging_cfg: pipeline.ImagingConfig | None = None, log=None) -> NightResult:
-    """Observe every field `visits_per_field` times, link the visits, write the night's outputs, park."""
+              imaging_cfg: pipeline.ImagingConfig | None = None, log=None,
+              known: KnownObjectSource | None = None, identify_cfg: IdentifyConfig | None = None) -> NightResult:
+    """Observe every field `visits_per_field` times, measure each field's pictures together, identify known
+    objects (`known`; None leaves them "unchecked"), write the night's outputs, park."""
     cfg = cfg or NightConfig()
     if night_end_jd is None:                                # never run open-ended: dawn ends it anyway
         night_end_jd = safe.now_jd() + 0.5
@@ -204,11 +215,16 @@ def run_night(safe: SafeTelescope, fields: list[Field], catalog_for: CatalogFor,
     note({"event": "end_of_night", "reason": ended, "park_verified": end.park_verified})
     say(f"night ended ({ended}); mount parked: {end.park_verified}")
     objects, measurements = measure_fields(visits, fields, catalog_for, imaging_cfg)
+    objects = identify_objects(objects, measurements, known, identify_cfg, log=say)
+    counts = objects["identification"].value_counts().to_dict() if len(objects) else {}
+    if counts:
+        say("identified: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
+    note({"event": "identification", "counts": counts})
     outputs = write_night(objects, measurements, out, cfg.station)
     summary = {"ended": ended, "park_verified": end.park_verified, "fields": [asdict(f) for f in fields],
                "visits": [_plain(v) for v in visits],
                "objects": len(objects), "confirmed": int((objects["status"] == "confirmed").sum()) if len(objects) else 0,
-               **outputs}
+               "identification": counts, **outputs}
     (out / "summary.json").write_text(json.dumps(summary, indent=1, default=str), encoding="utf-8")
     return NightResult(visits, objects, measurements, ended, outputs)
 
@@ -282,17 +298,33 @@ def measure_fields(visits: list[Visit], fields: list[Field], catalog_for: Catalo
     return objects, measurements
 
 
+def identify_objects(objects: pd.DataFrame, measurements: pd.DataFrame, known: KnownObjectSource | None,
+                     cfg: IdentifyConfig | None = None, log=None) -> pd.DataFrame:
+    """`objects` with the known-object columns added (one query per field)."""
+    if objects.empty:
+        return objects.reindex(columns=[*objects.columns, *IDENT_COLUMNS])
+    ident = identify(measurements, known, cfg, id_col="object", group_col="field", log=log)
+    return objects.merge(ident, on="object", how="left")
+
+
 def write_night(objects: pd.DataFrame, measurements: pd.DataFrame, out: Path, station: str = "XXX") -> dict:
-    """objects.csv, measurements.csv and a TEST-only ADES file of the confirmed objects."""
+    """objects.csv, measurements.csv and a TEST-only ADES file of the confirmed objects (with the designation
+    of the objects identified as "known")."""
+    if "identification" not in objects:
+        objects = objects.assign(identification="unchecked", known_as="", permID="", provID="")
     objects.to_csv(out / "objects.csv", index=False)
     if measurements.empty:
-        pd.DataFrame(columns=["object", "status", "field", "visit", "obs_time_utc", "ra_deg", "dec_deg",
-                              "sigma_arcsec", "mag", "band"]).to_csv(out / "measurements.csv", index=False)
+        pd.DataFrame(columns=["object", "status", "identification", "known_as", "field", "visit", "obs_time_utc",
+                              "ra_deg", "dec_deg", "sigma_arcsec", "mag", "band"]).to_csv(out / "measurements.csv",
+                                                                                         index=False)
         (out / "report.psv").write_text("", encoding="utf-8")
         return {"objects_file": str(out / "objects.csv"), "ades_rows": 0, "ades_problems": []}
     status = dict(zip(objects["object"], objects["status"], strict=True))
+    ident = objects.set_index("object")
     m = measurements.sort_values(["object", "jd_mid"])
-    pd.DataFrame({"object": m["object"], "status": m["object"].map(status), "field": m["field"], "visit": m["visit"],
+    pd.DataFrame({"object": m["object"], "status": m["object"].map(status),
+                  "identification": m["object"].map(ident["identification"]),
+                  "known_as": m["object"].map(ident["known_as"]).fillna(""), "field": m["field"], "visit": m["visit"],
                   "obs_time_utc": [ades.jd_to_iso(j) for j in m["jd_mid"]], "ra_deg": m["ra"].round(7),
                   "dec_deg": m["dec"].round(7), "sigma_arcsec": m["sigma_arcsec"].round(3), "mag": m["mag"].round(2),
                   "band": m["band"]}).to_csv(out / "measurements.csv", index=False)
@@ -301,6 +333,13 @@ def write_night(objects: pd.DataFrame, measurements: pd.DataFrame, out: Path, st
         (out / "report.psv").write_text("", encoding="utf-8")
         return {"objects_file": str(out / "objects.csv"), "ades_rows": 0, "ades_problems": []}
     rows = pipeline.ades_rows(conf.assign(track_id=conf["object_index"]), stn=station)
+    known = objects[objects["identification"] == "known"]
+    if len(known):                       # the designation of each object identified as known
+        trk = {f"L{int(o[1:]):05d}": o for o in known["object"]}
+        perm = dict(zip(known["object"], known["permID"].fillna(""), strict=True))
+        prov = dict(zip(known["object"], known["provID"].fillna(""), strict=True))
+        rows.insert(0, "provID", [prov.get(trk.get(t, ""), "") for t in rows["trkSub"]])
+        rows.insert(0, "permID", [perm.get(trk.get(t, ""), "") for t in rows["trkSub"]])
     psv = ades.to_psv(rows, station, "TEST ONLY", "TEST ONLY", "TEST ONLY",
                       comment_lines=("TEST FILE generated offline; not submitted; review before any use",))
     (out / "report.psv").write_text(psv, encoding="utf-8")

@@ -4,9 +4,12 @@ A whole night of automatic asteroid observing, in simulation (offline, virtual c
 
 At local midnight at Palomar the system chooses fields on the ecliptic near opposition (high, away from the
 Moon), visits each twice about 30 minutes apart through the safety gate (every picture plate-solved),
-measures each field's pictures from both visits together, and writes the night's results:
-objects.csv and measurements.csv for any software, and a TEST-only ADES file of the confirmed objects. The
-sky has planted asteroids with known motion, so every reported object is checked against the truth.
+measures each field's pictures from both visits together, says which objects are already known asteroids,
+and writes the night's results: objects.csv and measurements.csv for any software, and a TEST-only ADES file
+of the confirmed objects. The sky has planted asteroids with known motion, so every reported object is
+checked against the truth. The simulation's catalogue of known asteroids holds the main-belt and fast ones
+(numbered 900001.., positions 1" off as for good orbits) and one near-Earth-like object with a poor orbit
+(40" off); the other near-Earth-like objects are not in it.
 
 Options:
   --supervised      ask at the keyboard before every observation (type yes); anything else skips it
@@ -31,6 +34,7 @@ from asteroid_tracker_agent.imaging.scene import CameraModel, SkyAtlas, SkyScene
 from asteroid_tracker_agent.imaging.synth import Mover
 from asteroid_tracker_agent.interfaces.sim_telescope import Fault, SimConfig, SimulatedTelescope
 from asteroid_tracker_agent.interfaces.solving_telescope import PlateSolvingTelescope
+from asteroid_tracker_agent.observing.known import SimulatedKnownObjects
 from asteroid_tracker_agent.observing.night import NightConfig, choose_fields, run_night
 from asteroid_tracker_agent.utils import astro
 from asteroid_tracker_agent.utils.geometry import offset_to_sky
@@ -69,6 +73,11 @@ def main():
     sky = SkyAtlas([SkyScene.around(f.ra_deg, f.dec_deg, plant(f, k, jd0), CameraModel(), seed=20 + k)
                     for k, f in enumerate(fields)])
     print(f"planted asteroids: {len(sky.movers)}")
+    names = [m.name for m in sky.movers]
+    poor = [n for n in names if n == "F2-neo"]               # in the catalogue, but with a poor orbit
+    known = SimulatedKnownObjects(sky.movers, known={n for n in names if "-neo" not in n} | set(poor),
+                                  orbit_error_arcsec={n: 40.0 for n in poor}, default_error_arcsec=1.0,
+                                  numbered_from=900001)
     out = Path(args.out_dir) / datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
     faults = (Fault("weather_trip", args.weather),) if args.weather else ()
     sim = SimulatedTelescope(SimConfig(site=site, start_jd=jd0, scene=sky, image_dir=str(out / "pictures"),
@@ -76,7 +85,8 @@ def main():
     safe = SafeTelescope(PlateSolvingTelescope(sim, sky.catalog_for), GuardrailConfig(site=site),
                          approver=console_approver() if args.supervised else None)
     t = time.time()
-    res = run_night(safe, fields, sky.catalog_for, out, NightConfig(), night_end_jd=jd0 + 3.0 / 24.0, log=print)
+    res = run_night(safe, fields, sky.catalog_for, out, NightConfig(), night_end_jd=jd0 + 3.0 / 24.0, log=print,
+                    known=known)
     print(f"\n{(sim.now_jd() - jd0) * 24:.2f} simulated hours in {time.time() - t:.0f} s; {res.ended}")
 
     if res.objects.empty:
@@ -85,11 +95,19 @@ def main():
     r = sky.residuals(res.measurements.assign(track_id=res.measurements["object_index"]))
     truth = r.groupby("track_id").agg(name=("name", "first"), worst=("error_arcsec", "max"))
     print("\nobjects (checked against the planted asteroids):")
+    right = 0
     for _, o in res.objects.iterrows():
         tr = truth.loc[int(o["object"][1:])] if int(o["object"][1:]) in truth.index else None
         what = f"{tr['name']}, worst {tr['worst']:.2f}\" from truth" if tr is not None else "?"
+        ident = o["identification"] + (f" as {o['known_as']} ({o['known_sep_arcsec']:.1f}\")" if o["known_as"] else "")
         print(f"  {o['object']} {o['status']:9s} {o['field']} {o['visits']} visit(s), {o['measurements']:2d} positions, "
-              f"{o['rate_deg_per_day']:.3f} deg/day, mag {o['mag']:.1f}  -> {what}")
+              f"{o['rate_deg_per_day']:.3f} deg/day, mag {o['mag']:.1f}  -> {what}; {ident}")
+        if tr is not None:
+            in_cat = known.known is None or tr["name"] in known.known
+            right += (o["known_as"].endswith(f"({tr['name']})") and o["identification"] != "ambiguous") if in_cat \
+                else o["identification"] == "unknown"
+    print(f"identification right for {right} of {len(res.objects)} objects (a catalogued one named as itself, "
+          f"an uncatalogued one 'unknown')")
     found = set(r.name) - {"unexplained"}
     missed = sorted({m.name for m in sky.movers if any(m.name.startswith(f.name) for f in fields)} - found)
     print(f"\nplanted asteroids found: {len(found)} of {len(sky.movers)}; missed: {', '.join(missed) or 'none'}")

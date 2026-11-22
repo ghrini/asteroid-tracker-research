@@ -2,7 +2,7 @@
 
 Research project: does an LLM agent layer help **triage and report moving-object / near-Earth-asteroid candidates** better than a plain pipeline, and how reliable and safe is it? The plan is to evaluate on replayed ZTF data and a simulated telescope first; a real telescope is future work.
 
-**Status (Phase 3, in progress):** the replay data layer, a blind non-LLM baseline (candidates, within-night and two-night linking), an LLM layer with budgets and audit logs, a tracklet-vetting agent, a safety-gated telescope interface with a fault-injecting simulator, a follow-up planner, and a picture-to-measurement chain (find dots, plate-solve, find movers, write CSV/ADES) exist and are tested offline. The imaging chain has been checked on synthetic pictures and on 39 real public ZTF pictures of known asteroids, where its positions agree with NASA JPL to 0.09 arcsec on average ([docs/IMAGING_REPORT.md](docs/IMAGING_REPORT.md)). The ASCOM Alpaca telescope connection is tested against the ASCOM simulators ([docs/TELESCOPE_CONNECTION.md](docs/TELESCOPE_CONNECTION.md)), and the whole loop (request, safety gate, telescope, plate-solved pictures, moving objects, reports) runs end to end in simulation, including a whole automatic night with an optional operator approval step ([docs/CLOSED_LOOP.md](docs/CLOSED_LOOP.md)). Nothing here has touched real telescope hardware, and nothing is ever submitted to the MPC. An independent review and its fixes are in [docs/REVIEW_2026-11-16.md](docs/REVIEW_2026-11-16.md). See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
+**Status (Phase 3, in progress):** the replay data layer, a blind non-LLM baseline (candidates, within-night and two-night linking), an LLM layer with budgets and audit logs, a tracklet-vetting agent, a safety-gated telescope interface with a fault-injecting simulator, a follow-up planner, and a picture-to-measurement chain (find dots, plate-solve, find movers, write CSV/ADES) exist and are tested offline. The imaging chain has been checked on synthetic pictures and on 39 real public ZTF pictures of known asteroids, where its positions agree with NASA JPL to 0.09 arcsec on average ([docs/IMAGING_REPORT.md](docs/IMAGING_REPORT.md)). The ASCOM Alpaca telescope connection is tested against the ASCOM simulators ([docs/TELESCOPE_CONNECTION.md](docs/TELESCOPE_CONNECTION.md)), and the whole loop (request, safety gate, telescope, plate-solved pictures, moving objects, reports) runs end to end in simulation, including a whole automatic night with an optional operator approval step and a check of which objects are already known asteroids (JPL Small-Body Identification; 10 of 10 right on the real ZTF measurements) ([docs/CLOSED_LOOP.md](docs/CLOSED_LOOP.md)). Nothing here has touched real telescope hardware, and nothing is ever submitted to the MPC. An independent review and its fixes are in [docs/REVIEW_2026-11-16.md](docs/REVIEW_2026-11-16.md). See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
 
 ## Quickstart (no Docker needed)
 
@@ -73,6 +73,7 @@ python scripts/demo_imaging.py                                   # synthetic: do
 python scripts/eval_imaging.py --fields 20                       # synthetic: recovery, accuracy and false movers
 python scripts/eval_imaging_ztf.py --target 2700 --night 2461285 # real ZTF pictures of a known asteroid vs JPL (downloads ~5 MB)
 python scripts/eval_imaging_ztf.py --collect                     # table of all real-picture runs
+python scripts/eval_known_ztf.py                                 # name the movers found in them with JPL sb_ident
 
 # The whole loop in simulation: point, take pictures, plate-solve, find the asteroids, write reports
 python scripts/demo_full_loop.py                                 # offline, a few seconds (see docs/CLOSED_LOOP.md)
@@ -166,6 +167,7 @@ src/asteroid_tracker_agent/
                             #   scene.py draws simulated pictures; solver.py plate-solves one picture
   observing/loop.py         # the closed loop: request -> safety gate -> pictures -> movers -> reports
   observing/night.py        # a night: choose fields, visit twice, measure, link, report, park
+  observing/known.py        # which objects are known asteroids (JPL sb_ident or simulation)
   agents/archive_agent.py   # Agno agent that uses the interfaces as tools
   utils/
     fits_viewer.py          # FITS visualisation (.fits and .fits.fz)

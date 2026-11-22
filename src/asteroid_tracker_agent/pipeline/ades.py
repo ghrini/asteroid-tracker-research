@@ -70,7 +70,7 @@ def to_psv(rows: pd.DataFrame, mpc_code: str, submitter: str, observers: str, me
     if comment_lines:
         lines.append("# comment")
         lines += [f"! line {c}" for c in comment_lines]
-    cols = [c for c in COLUMNS if c in rows.columns]
+    cols = [c for c in ("permID", "provID", *COLUMNS) if c in rows.columns]
     text = rows[cols].astype(str).replace({"nan": "", "None": ""})
     widths = {c: max(len(c), int(text[c].str.len().max()) if len(text) else 0) for c in cols}
     lines.append("|".join(c.ljust(widths[c]) for c in cols))

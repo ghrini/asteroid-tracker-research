@@ -1,5 +1,7 @@
 """A night of automatic observing in simulation, supervised mode, and choosing fields."""
 import io
+import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -13,6 +15,7 @@ from asteroid_tracker_agent.imaging.synth import Mover
 from asteroid_tracker_agent.interfaces.sim_telescope import Fault, SimConfig, SimulatedTelescope
 from asteroid_tracker_agent.interfaces.solving_telescope import PlateSolvingTelescope
 from asteroid_tracker_agent.interfaces.telescope import Exposure, ObservationRequest
+from asteroid_tracker_agent.observing.known import SimulatedKnownObjects
 from asteroid_tracker_agent.observing.night import (
     Field,
     NightConfig,
@@ -42,19 +45,27 @@ def atlas():
     return SkyAtlas(scenes)
 
 
-def night(tmp_path, faults=(), approver=None, end_hours=None, cfg=None):
+def night(tmp_path, faults=(), approver=None, end_hours=None, cfg=None, known=None):
     sky = atlas()
     sim = SimulatedTelescope(SimConfig(site=SITE, scene=sky, image_dir=str(tmp_path / "pictures"),
                                        pointing_sigma_arcsec=40.0, seed=4, faults=faults))
     safe = SafeTelescope(PlateSolvingTelescope(sim, sky.catalog_for), GuardrailConfig(site=SITE), approver=approver)
     end = None if end_hours is None else JD0 + end_hours / 24.0
-    res = run_night(safe, FIELDS, sky.catalog_for, tmp_path / "night", cfg or NightConfig(), night_end_jd=end)
+    res = run_night(safe, FIELDS, sky.catalog_for, tmp_path / "night", cfg or NightConfig(), night_end_jd=end,
+                    known=known(sky) if known else None)
     return res, sky, sim
+
+
+def catalogue(sky):
+    """The simulation's catalogue of known asteroids: four of the six planted ones, one with a poor orbit
+    (30" off). Numbered 900001.. in the order of sky.movers."""
+    return SimulatedKnownObjects(sky.movers, known={"F1-slow", "F1-mainbelt", "F2-medium", "F2-fast"},
+                                 orbit_error_arcsec={"F2-medium": 30.0}, numbered_from=900001)
 
 
 @pytest.fixture(scope="module")
 def clear_night(tmp_path_factory):
-    return night(tmp_path_factory.mktemp("clear"))
+    return night(tmp_path_factory.mktemp("clear"), known=catalogue)
 
 
 def test_a_clear_night_confirms_the_slow_movers_and_keeps_the_fast_one_as_a_candidate(clear_night):
@@ -184,3 +195,31 @@ def test_a_main_belt_asteroid_is_too_slow_for_one_visit_but_confirmed_over_two(c
     obj = res.objects.iloc[tid - 1]
     assert obj["status"] == "confirmed" and obj["measurements"] >= 8
     assert obj["rate_deg_per_day"] == pytest.approx(np.hypot(0.0104, 0.002) * 24.0, rel=0.05)
+
+
+def test_the_night_says_which_objects_are_known_and_reports_their_numbers(clear_night):
+    res, sky, _ = clear_night
+    r = sky.residuals(res.measurements.assign(track_id=res.measurements["object_index"]))
+    name = r.groupby("track_id")["name"].first()
+    o = res.objects.assign(planted=[name[int(x[1:])] for x in res.objects["object"]]).set_index("planted")
+    expect = {"F1-slow": "known", "F1-mainbelt": "known", "F2-fast": "known", "F2-medium": "possibly_known",
+              "F1-medium": "unknown", "F2-slow": "unknown"}
+    assert o["identification"].to_dict() == expect
+    assert o.loc["F1-slow", "known_as"] == "900001 (F1-slow)" and o.loc["F1-slow", "permID"] == "900001"
+    assert o.loc["F2-medium", "known_as"] == "900005 (F2-medium)" and o.loc["F2-medium", "permID"] == ""
+    assert o.loc["F1-medium", "known_as"] == ""
+    # files: the identification is in objects.csv and measurements.csv; the TEST report carries the number of
+    # the confirmed objects identified as known, and only theirs
+    objects = pd.read_csv(res.outputs["objects_file"])
+    meas = pd.read_csv(res.outputs["objects_file"].replace("objects.csv", "measurements.csv"))
+    assert {"identification", "known_as", "known_sep_arcsec", "known_chance"} <= set(objects.columns)
+    assert set(meas["identification"]) == set(expect.values())
+    psv = (res.outputs["objects_file"].replace("objects.csv", "report.psv"))
+    lines = Path(psv).read_text(encoding="utf-8").splitlines()
+    head = next(i for i, ln in enumerate(lines) if not ln.startswith(("#", "!")))
+    cols = [c.strip() for c in lines[head].split("|")]
+    numbers = {dict(zip(cols, (v.strip() for v in ln.split("|")), strict=True))["permID"] for ln in lines[head + 1:]}
+    assert cols[:3] == ["permID", "provID", "trkSub"] and numbers == {"900001", "900003", ""}
+    assert res.outputs["ades_problems"] == []
+    summary = json.loads((Path(res.outputs["objects_file"]).parent / "summary.json").read_text())
+    assert summary["identification"] == {"known": 3, "unknown": 2, "possibly_known": 1}
