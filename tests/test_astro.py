@@ -54,6 +54,31 @@ def test_moon_separation_is_sane_and_cached():
     assert astro.moon_radec_deg(2461330.6) == astro.moon_radec_deg(2461330.6)
 
 
+def test_the_moon_goes_round_the_sky_once_a_month():
+    """Regression (found 2026-11-21): converting the Moon to ICRS put it at the anti-solar point every day.
+    Seen from the Earth it gains about 12.2 deg a day on the Sun and runs from new (near the Sun) to full."""
+    days = np.arange(0.0, 30.0, 0.5)
+    lead, seps = [], []
+    for d in days:
+        jd = 2461330.6 + d
+        mra, mdec = astro.moon_radec_deg(jd)
+        sra, sdec = astro.sun_radec_deg(jd)
+        lead.append((mra - sra) % 360.0)
+        seps.append(astro.separation_deg(mra, mdec, sra, sdec))
+    gain = np.diff(np.unwrap(np.radians(lead))) / np.radians(1.0) / 0.5          # deg per day
+    assert 10.0 < gain.mean() < 14.5
+    assert min(seps) < 25.0 and max(seps) > 155.0
+
+
+def test_moon_matches_astropy_geocentric_position():
+    from astropy.coordinates import get_body
+    from astropy.time import Time
+
+    for jd in (2461330.6, 2461340.1, 2461351.9):
+        m = get_body("moon", Time(jd, format="jd"))
+        assert astro.separation_deg(*astro.moon_radec_deg(jd), m.ra.deg, m.dec.deg) < 0.1
+
+
 def test_separation_wraps_and_is_symmetric():
     assert astro.separation_deg(359.5, 0, 0.5, 0) == pytest.approx(1.0, abs=1e-9)
     assert astro.separation_deg(10, 20, 30, -5) == pytest.approx(astro.separation_deg(30, -5, 10, 20))

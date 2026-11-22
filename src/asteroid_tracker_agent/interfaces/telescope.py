@@ -2,8 +2,8 @@
 
 No LLM code lives here. Agents never touch a `TelescopeInterface` directly; they go through
 `guardrails.SafeTelescope`, which validates every request first. Backends: `SimulatedTelescope`
-(used for all experiments in this project) and `AlpacaTelescope` (ASCOM Alpaca over HTTP; a stub
-that has NOT been tested on hardware).
+(used for all experiments in this project) and `AlpacaTelescope` (ASCOM Alpaca over HTTP; tested
+against the ASCOM Alpaca Simulators, NOT on real hardware).
 
 Contract for implementations
 - Device-level failures (timeouts, interlocks, limit switches) are reported as `ok=False` results;
@@ -90,6 +90,7 @@ class ExposureResult:
     pointing_error_arcsec: float | None = None
     target_in_frame: bool | None = None   # None when the simulator was not given the target's truth
     trail_arcsec: float | None = None     # relative target motion during the exposure
+    image_path: str | None = None         # the saved picture (FITS), when the backend downloads one
 
 
 class TelescopeInterface(ABC):

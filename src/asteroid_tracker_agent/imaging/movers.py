@@ -2,7 +2,9 @@
 
 1. Remove everything stationary: detections that are a catalogue star, detections with a counterpart at
    the same sky position in most other pictures (uncatalogued stars, galaxies), and detections at the same
-   pixel in most other pictures (hot pixels, which move on the sky when the pointing dithers). Sharp junk
+   pixel in most other pictures (hot pixels, which move on the sky when the pointing dithers). "Most" also
+   means spread over most of the sequence's time span: a slow mover has counterparts in its neighbouring
+   pictures only (in a short sequence that was enough to throw away an asteroid's middle detections). Sharp junk
    (cosmic rays, hot pixels) is already flagged by detect.
 2. Link what is left: for every pair of candidates in two different pictures, predict straight-line motion
    into the other pictures and collect candidates near the prediction. A tracklet is accepted only if
@@ -41,6 +43,7 @@ class LinkConfig:
     catalog_radius_arcsec: float = 2.0
     static_radius_arcsec: float = 1.5
     static_pixel_radius: float = 1.0
+    static_span_fraction: float = 0.75     # ...and it must stay there over this share of the sequence's time span
     min_detections: int = 3
     min_epochs: int = 3                     # motion must be seen at this many distinct times
     epoch_sigma: float = 2.0                # ...where "distinct" = moved more than this many combined errors
@@ -94,13 +97,23 @@ def stationary_mask(dets: pd.DataFrame, catalog: pd.DataFrame, n_frames: int, cf
         on_star = np.isfinite(d_cat)
     need = max(2, n_frames - 2)
     frames = dets["frame"].to_numpy()
+    t = dets["jd_mid"].to_numpy(float) if "jd_mid" in dets else frames.astype(float)
+    min_span = cfg.static_span_fraction * float(t.max() - t.min())
+
+    def stays(i, nb) -> bool:
+        """Counterparts in enough other pictures, spread over most of the sequence. A slow mover has
+        counterparts only in the neighbouring pictures, a star from the first picture to the last."""
+        others = [j for j in nb if frames[j] != frames[i]]
+        if len({frames[j] for j in others}) < need:
+            return False
+        times = [t[i], *(t[j] for j in others)]
+        return max(times) - min(times) >= min_span
+
     sky_tree, pix_tree = cKDTree(pts), cKDTree(dets[["x", "y"]].to_numpy())
-    same_sky = np.zeros(len(dets), bool)
-    same_pix = np.zeros(len(dets), bool)
-    for i, nb in enumerate(sky_tree.query_ball_point(pts, cfg.static_radius_arcsec)):
-        same_sky[i] = len({frames[j] for j in nb if frames[j] != frames[i]}) >= need
-    for i, nb in enumerate(pix_tree.query_ball_point(dets[["x", "y"]].to_numpy(), cfg.static_pixel_radius)):
-        same_pix[i] = len({frames[j] for j in nb if frames[j] != frames[i]}) >= need
+    same_sky = np.array([stays(i, nb) for i, nb in enumerate(sky_tree.query_ball_point(pts, cfg.static_radius_arcsec))],
+                        bool).reshape(-1)
+    same_pix = np.array([stays(i, nb) for i, nb in enumerate(
+        pix_tree.query_ball_point(dets[["x", "y"]].to_numpy(), cfg.static_pixel_radius))], bool).reshape(-1)
     return on_star | same_sky | same_pix
 
 

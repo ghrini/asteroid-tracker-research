@@ -67,11 +67,11 @@ class SynthSequence:
     hot_pixels: list[tuple[int, int]] = field(default_factory=list)
 
 
-def _psf_stamp(img, x, y, flux, sigma_px, wing_fraction: float = 0.0, wing_scale: float = 2.5):
+def psf_stamp(img, x, y, flux, sigma_px, wing_fraction: float = 0.0, wing_scale: float = 2.5):
     """Add a star of total `flux` centred at (x, y): a Gaussian core, plus an optional wider halo."""
     if wing_fraction > 0:
-        _psf_stamp(img, x, y, flux * (1 - wing_fraction), sigma_px)
-        _psf_stamp(img, x, y, flux * wing_fraction, sigma_px * wing_scale)
+        psf_stamp(img, x, y, flux * (1 - wing_fraction), sigma_px)
+        psf_stamp(img, x, y, flux * wing_fraction, sigma_px * wing_scale)
         return
     r = int(np.ceil(4 * sigma_px))
     x0, y0 = round(float(x)), round(float(y))
@@ -139,13 +139,13 @@ def make_sequence(ra0: float, dec0: float, jd0: float, n_frames: int = 5, cadenc
         wing = {"wing_fraction": cfg.psf_wing_fraction, "wing_scale": cfg.psf_wing_scale}
         for x, y, f in zip(xs, ys, fluxes, strict=True):
             if -10 < x < nx + 10 and -10 < y < ny + 10:
-                _psf_stamp(img, x, y, f, sigma_px, **wing)
+                psf_stamp(img, x, y, f, sigma_px, **wing)
         jd_mid = jd_start + exptime_s / 2 / 86400.0
         for m in movers:
             f = exptime_s * 10 ** (-0.4 * (m.mag - cfg.zero_point))
             for t in jd_start + np.linspace(0, exptime_s, cfg.trail_steps) / 86400.0:
                 x, y = to_pix(*m.position(t))
-                _psf_stamp(img, float(x), float(y), f / cfg.trail_steps, sigma_px, **wing)
+                psf_stamp(img, float(x), float(y), f / cfg.trail_steps, sigma_px, **wing)
             ra_m, dec_m = m.position(jd_mid)
             xm, ym = to_pix(ra_m, dec_m)
             truth.append({"frame": k, "name": m.name, "jd_mid": jd_mid, "ra": float(ra_m), "dec": float(dec_m),

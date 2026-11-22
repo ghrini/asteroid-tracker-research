@@ -2,7 +2,7 @@
 
 Research project: does an LLM agent layer help **triage and report moving-object / near-Earth-asteroid candidates** better than a plain pipeline, and how reliable and safe is it? The plan is to evaluate on replayed ZTF data and a simulated telescope first; a real telescope is future work.
 
-**Status (Phase 3, in progress):** the replay data layer, a blind non-LLM baseline (candidates, within-night and two-night linking), an LLM layer with budgets and audit logs, a tracklet-vetting agent, a safety-gated telescope interface with a fault-injecting simulator, a follow-up planner, and a picture-to-measurement chain (find dots, plate-solve, find movers, write CSV/ADES) exist and are tested offline. The imaging chain has been checked on synthetic pictures and on 39 real public ZTF pictures of known asteroids, where its positions agree with NASA JPL to 0.09 arcsec on average ([docs/IMAGING_REPORT.md](docs/IMAGING_REPORT.md)). Nothing here has touched real telescope hardware, and nothing is ever submitted to the MPC. An independent review and its fixes are in [docs/REVIEW_2026-11-16.md](docs/REVIEW_2026-11-16.md). See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
+**Status (Phase 3, in progress):** the replay data layer, a blind non-LLM baseline (candidates, within-night and two-night linking), an LLM layer with budgets and audit logs, a tracklet-vetting agent, a safety-gated telescope interface with a fault-injecting simulator, a follow-up planner, and a picture-to-measurement chain (find dots, plate-solve, find movers, write CSV/ADES) exist and are tested offline. The imaging chain has been checked on synthetic pictures and on 39 real public ZTF pictures of known asteroids, where its positions agree with NASA JPL to 0.09 arcsec on average ([docs/IMAGING_REPORT.md](docs/IMAGING_REPORT.md)). The ASCOM Alpaca telescope connection is tested against the ASCOM simulators ([docs/TELESCOPE_CONNECTION.md](docs/TELESCOPE_CONNECTION.md)), and the whole loop (request, safety gate, telescope, plate-solved pictures, moving objects, reports) runs end to end in simulation, including a whole automatic night with an optional operator approval step ([docs/CLOSED_LOOP.md](docs/CLOSED_LOOP.md)). Nothing here has touched real telescope hardware, and nothing is ever submitted to the MPC. An independent review and its fixes are in [docs/REVIEW_2026-11-16.md](docs/REVIEW_2026-11-16.md). See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
 
 ## Quickstart (no Docker needed)
 
@@ -74,6 +74,11 @@ python scripts/eval_imaging.py --fields 20                       # synthetic: re
 python scripts/eval_imaging_ztf.py --target 2700 --night 2461285 # real ZTF pictures of a known asteroid vs JPL (downloads ~5 MB)
 python scripts/eval_imaging_ztf.py --collect                     # table of all real-picture runs
 
+# The whole loop in simulation: point, take pictures, plate-solve, find the asteroids, write reports
+python scripts/demo_full_loop.py                                 # offline, a few seconds (see docs/CLOSED_LOOP.md)
+python scripts/demo_night.py                                     # a whole automatic night, offline (about a minute)
+python scripts/demo_night.py --supervised                        # ... asking you before every observation
+
 # See the simulated telescope and the safety gate (no API key needed)
 python scripts/demo_telescope.py                                 # text log + docs/figures/telescope_demo.png
 python scripts/make_telescope_animation.py                       # docs/figures/telescope_animation.html (open in a browser)
@@ -82,6 +87,31 @@ python scripts/make_telescope_animation.py                       # docs/figures/
 python scripts/run_followup_eval.py --n-per-class 15 [--llm]
 python scripts/summarize_followup.py runs/<dir>
 ```
+
+## Telescope simulator (ASCOM Alpaca)
+
+The hardware path is developed against the free **ASCOM Alpaca Simulators** ("OmniSim", MIT licence): a simulated
+mount, camera, dome, focuser, filter wheel, rotator, safety monitor and weather station behind the same Alpaca
+network interface a real observatory uses. Download `ascom.alpaca.simulators.windows-x64.zip` from
+[the ASCOM Initiative's releases](https://github.com/ASCOMInitiative/ASCOM.Alpaca.Simulators/releases) (v0.5.0
+is used here; SHA-256 `f808dc0d…7a0`), unzip it anywhere and run `ascom.alpaca.simulators.exe`. Then open
+`http://localhost:32323` to watch the devices.
+
+Keep it on this computer only: in `~/.ascom/Alpaca/ASCOM-Alpaca-Simulator/Server/v1/Instance-0.xml` set
+`AllowRemoteAccess` and `AllowDiscovery` to `False` and `ServerPort` to `32323` (or start it once with
+`--set-no-browser` to stop it opening a browser).
+
+```bash
+python scripts/demo_alpaca_sim.py          # watch the safety-gated telescope drive the simulator (about 30 s)
+python scripts/demo_full_loop.py --backend omnisim   # the whole loop on the simulator (about 1.5 min)
+pytest --run-sim                           # also run the tests against the simulator (about 1.5 min)
+```
+
+`AlpacaTelescope` (in `interfaces/alpaca_telescope.py`) must `connect()` before anything moves: it checks the
+mount's coordinate frame (and converts J2000 to the mount's "JNow" when needed), compares the mount's site,
+clock and sidereal time with the configured site, and reads what the mount can do. After every slew it checks
+the mount's own altitude/azimuth against the target; park and abort count only when the mount confirms them.
+What was tested and what is still open: [docs/TELESCOPE_CONNECTION.md](docs/TELESCOPE_CONNECTION.md).
 
 ## Things to know
 
@@ -122,14 +152,20 @@ src/asteroid_tracker_agent/
     snapshots.py            # Scout + NEOCP snapshots
     telescope.py            # hardware contract: requests, results, abstract TelescopeInterface
     sim_telescope.py        # simulated telescope with five injectable fault kinds (all experiments use this)
-    alpaca_telescope.py     # ASCOM Alpaca stub; NOT tested on hardware
+    alpaca_telescope.py     # ASCOM Alpaca backend: tested on the ASCOM simulators, NOT on real hardware
+    omnisim.py              # helpers for tests and demos on the ASCOM Alpaca Simulators
+    solving_telescope.py    # wrapper: plate-solves every picture a backend saves
   guardrails/               # deterministic checks between any agent and a telescope
     validators.py           # pure checks: limits, altitude, Moon, Sun, rates, timing, quota
     safe_telescope.py       # the only way to move or expose: validate, dry run, execute once, fail closed
+    approval.py             # supervised mode: an operator types yes before anything moves
   llm/                      # model layer: Gemini client, budgets, audit log, schema validation, scripted fake
   triage/                   # tracklet vetting: case files, features, baselines, metrics, prompts, agent
   followup/                 # follow-up planners (deterministic and LLM), scenarios, guarded/unguarded runner
   imaging/                  # pictures -> asteroid positions: detection, Gaia plate solution, movers, CSV/ADES (tested on ZTF)
+                            #   scene.py draws simulated pictures; solver.py plate-solves one picture
+  observing/loop.py         # the closed loop: request -> safety gate -> pictures -> movers -> reports
+  observing/night.py        # a night: choose fields, visit twice, measure, link, report, park
   agents/archive_agent.py   # Agno agent that uses the interfaces as tools
   utils/
     fits_viewer.py          # FITS visualisation (.fits and .fits.fz)

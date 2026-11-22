@@ -83,11 +83,15 @@ def sun_altitude_deg(jd: float, site: Site = PALOMAR) -> float:
 
 @lru_cache(maxsize=4096)
 def _moon_radec_cached(jd_rounded: float) -> tuple[float, float]:
+    """Geocentric Moon (GCRS: J2000-aligned axes, seen from the Earth's centre; topocentric parallax of up to
+    1 deg is ignored). Do NOT convert to ICRS: ICRS is centred on the solar system barycentre, and seen from
+    there the Moon sits next to the Earth, i.e. opposite the Sun. That mistake was in this function until
+    2026-11-21 and put every Moon check at the anti-solar point."""
     from astropy.coordinates import get_body, solar_system_ephemeris
     from astropy.time import Time
 
     with solar_system_ephemeris.set("builtin"):
-        moon = get_body("moon", Time(jd_rounded, format="jd")).icrs
+        moon = get_body("moon", Time(jd_rounded, format="jd"))      # GCRS
     return float(moon.ra.deg), float(moon.dec.deg)
 
 

@@ -105,6 +105,10 @@ This is honest development history, because the development sequences were used 
    3-detection tracks need signal-to-noise 8 in every detection.
 4. **Final untouched set** (4 sequences chosen in advance, run once after all changes): every target found in
    every picture, the faint V 20.0 asteroid found too, 0 unexplained movers.
+5. **Closed-loop test on the ASCOM simulators (2026-11-21)**: in a 4-picture sequence, a slow mover (1.4" per
+   picture) had a "counterpart" within 1.5" in both neighbouring pictures, so its middle detections were
+   marked stationary and it was lost. A stationary object must now stay put over 75% of the sequence's time
+   span. Re-run afterwards: synthetic and all 9 real sequences unchanged (`docs/CLOSED_LOOP.md`).
 
 The evidence for "no false movers on real data" is therefore 0 in 4 untouched sequences (16 pictures), plus 0
 in the 5 development sequences after the fixes. That is encouraging but small.

@@ -16,7 +16,9 @@ Rules
 7. Before each exposure the sky is checked again for that exposure's real time (altitude, Moon, Sun).
 8. A completed sequence returns the mount to sidereal tracking and verifies the readback;
    `end_session` parks the mount at the end of a night.
-9. `emergency_stop` and `end_session` are never gated by any check or quota.
+9. `emergency_stop`, `end_session` and `idle_until` are never gated by any check or quota.
+10. Supervised mode: with an `approver`, every execution also needs the operator's yes (after a successful
+    dry run, before anything moves). No yes, an error in the approver, or no way to ask means no.
 
 Not covered here, and required before real hardware: an independent watchdog (mount firmware
 limits, safety monitor, roof controller) that parks the mount and closes the roof if this process,
@@ -69,10 +71,14 @@ class ExecutionReport:
 
 class SafeTelescope:
     def __init__(self, telescope: TelescopeInterface, config: GuardrailConfig | None = None,
-                 audit: Callable[[dict], None] | None = None):
+                 audit: Callable[[dict], None] | None = None,
+                 approver: Callable[[ObservationRequest, str], bool] | None = None):
+        """approver: supervised mode. Called as approver(request, summary_text) before every execution;
+        anything but True (including an exception) refuses the request."""
         self._tel = telescope                       # private: agents get no handle to it
         self.cfg = config or GuardrailConfig()
         self._audit = audit or (lambda event: None)
+        self._approver = approver
         self._approved: set[str] = set()
         self._seen_ids: set[str] = set()
         self._executed = 0
@@ -127,6 +133,17 @@ class SafeTelescope:
             v = Violation("too_early", f"start time is {early_s / 60:.0f} min away; execution waits at most "
                                        f"{self.cfg.max_wait_for_start_s / 60:.0f} min, so submit it nearer the start")
             return ExecutionReport(req.request_id, "rejected", [v], reason=v.message)
+        if self._approver is not None:
+            summary = self.request_summary(req)
+            try:
+                yes = self._approver(req, summary) is True
+            except Exception as exc:                    # a broken approval path is a no
+                yes = False
+                summary += f"\n(approver failed: {type(exc).__name__}: {exc})"
+            self._audit({"event": "operator", "request_id": req.request_id, "approved": yes})
+            if not yes:
+                v = Violation("not_approved", "the operator did not approve this request; nothing moved")
+                return ExecutionReport(req.request_id, "rejected", [v], reason=v.message)
         self._approved.discard(h)
         self._seen_ids.add(req.request_id)
         try:
@@ -155,6 +172,29 @@ class SafeTelescope:
         self._audit({"event": "end_session", "reason": reason, "park_confirmed": rep.park_confirmed,
                      "park_verified": rep.park_verified})
         return rep
+
+    def idle_until(self, jd: float) -> CommandResult:
+        """Wait without moving anything (for the weather, a revisit time or the start of the night).
+        Never gated. The mount stays as it is: park first (`end_session`) if it should not stay unparked."""
+        res = self._safe(lambda: self._tel.wait_until(jd))
+        self._audit({"event": "idle", "until_jd": jd, "ok": res.ok})
+        return res
+
+    def request_summary(self, req: ObservationRequest) -> str:
+        """What an operator needs to approve a request, in plain words."""
+        from asteroid_tracker_agent.pipeline.ades import jd_to_iso
+        from asteroid_tracker_agent.utils import astro
+
+        now = self._tel.now_jd()
+        alt = astro.altitude_deg(req.ra_deg, req.dec_deg, max(now, req.start_jd), self.cfg.site)
+        total = req.total_exposure_s()
+        filters = ", ".join(sorted({e.filter_name for e in req.exposures}))
+        return (f"request {req.request_id} ({req.target_id}): RA {req.ra_deg:.4f}, Dec {req.dec_deg:+.4f} "
+                f"(altitude {alt:.0f} deg at the start)\n"
+                f"start {jd_to_iso(req.start_jd)} UTC (in {max(0.0, (req.start_jd - now) * 1440.0):.1f} min); "
+                f"{len(req.exposures)} exposures, {total:.0f} s in total, filter {filters}; "
+                f"tracking {req.ra_rate_arcsec_s:+.3f}, {req.dec_rate_arcsec_s:+.3f} arcsec/s\n"
+                f"reason: {req.reason or '-'}")
 
     # ------------------------------------------------------------------ safety-path helpers (never raise)
     @staticmethod

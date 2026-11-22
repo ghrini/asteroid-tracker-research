@@ -2,8 +2,11 @@
 
 What is modelled: slew time, a horizon limit, mount pointing error, tracking in the sky frame (so a
 moving target needs matching rates), exposure and readout time, weather/roof interlocks, and five
-fault types. What is NOT modelled: images, focus, dome mechanics, wind shake, atmospheric
-refraction, real mount dynamics, real network behaviour. Results from this simulator support
+fault types. With a `SkyScene` and an `image_dir` in the config it also saves pictures: the scene drawn
+where the mount really points during the exposure, with the mount's believed pointing in the header (so
+a plate solve finds the pointing error); the plate_solve_failure fault then gives a cloudy picture. What
+is NOT modelled: focus, dome mechanics, wind shake, atmospheric refraction, real mount dynamics, real
+network behaviour. Results from this simulator support
 claims about the safety *logic*, not about real hardware.
 
 Faults are triggered by the count of operational commands (slew, set_tracking_rates, expose), so
@@ -84,6 +87,8 @@ class SimConfig:
     pointing_sigma_arcsec: float = 5.0
     seed: int = 0
     faults: tuple = ()
+    scene: object | None = None            # imaging.scene.SkyScene: draw pictures of this sky
+    image_dir: str | None = None           # where pictures are saved (needs `scene`)
 
 
 @dataclass
@@ -281,12 +286,34 @@ class SimulatedTelescope(TelescopeInterface):
                                         self.s.commanded_rates[1] * dt_s)
         perr = float(angular_sep_arcsec(pos_mid[0], pos_mid[1], exp_ra, exp_dec))
         solved = not self._active("plate_solve_failure")
+        image_path = self._save_picture(t0, duration_s, filter_name, exp_ra, exp_dec, cloudy=not solved)
         self.jd = t1 + self.cfg.readout_s / 86400.0
         self._record("expose", duration=duration_s, filter=filter_name, in_frame=in_frame, solved=solved,
                      jd_mid=t_mid, ra=pos_mid[0], dec=pos_mid[1], trail=trail)
+        # the reported pointing is where the mount believes it points; with pictures, a plate solve can
+        # measure the truth
+        rep_ra, rep_dec = (exp_ra, exp_dec) if image_path else pos_mid
         return ExposureResult(True, "exposure complete" if solved else "exposure complete, plate solve FAILED",
-                              t0, duration_s, filter_name, pos_mid[0], pos_mid[1], solved, perr,
-                              in_frame, trail)
+                              t0, duration_s, filter_name, float(rep_ra), float(rep_dec), solved, perr,
+                              in_frame, trail, image_path)
+
+    def _save_picture(self, t0: float, duration_s: float, filter_name: str, ra: float, dec: float,
+                      cloudy: bool) -> str | None:
+        if self.cfg.scene is None or not self.cfg.image_dir:
+            return None
+        from pathlib import Path
+
+        from astropy.io import fits
+
+        from asteroid_tracker_agent.imaging.scene import fits_header
+
+        data = self.cfg.scene.render(t0, duration_s, self._mount_position, cloudy=cloudy)
+        header = fits_header(t0, duration_s, filter_name, float(ra), float(dec), self.cfg.scene.camera, self.cfg.site)
+        out = Path(self.cfg.image_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"sim_{self.s.op_count:04d}_{filter_name}.fits"
+        fits.PrimaryHDU(data=data.astype("float32"), header=header).writeto(path, overwrite=True)
+        return str(path)
 
     def wait_until(self, jd: float) -> CommandResult:
         """Advance the simulated clock. Not an operational command, so it triggers no fault."""

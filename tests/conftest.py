@@ -43,16 +43,22 @@ class FakeSession:
 def pytest_addoption(parser):
     parser.addoption("--run-live", action="store_true", default=False,
                      help="run tests that hit real IRSA / JPL services")
+    parser.addoption("--run-sim", action="store_true", default=False,
+                     help="run tests against the ASCOM Alpaca Simulators on localhost:32323")
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "live: hits real network services (opt in with --run-live)")
+    config.addinivalue_line("markers", "simulator: drives the local ASCOM Alpaca Simulators (opt in with --run-sim)")
 
 
 def pytest_collection_modifyitems(config, items):
-    if config.getoption("--run-live") or os.getenv("ASTEROID_LIVE_TESTS") == "1":
-        return
-    skip = pytest.mark.skip(reason="live network test; use --run-live")
+    run_live = config.getoption("--run-live") or os.getenv("ASTEROID_LIVE_TESTS") == "1"
+    run_sim = config.getoption("--run-sim") or os.getenv("ASTEROID_SIM_TESTS") == "1"
+    skip_live = pytest.mark.skip(reason="live network test; use --run-live")
+    skip_sim = pytest.mark.skip(reason="needs the ASCOM Alpaca Simulators running; use --run-sim")
     for item in items:
-        if "live" in item.keywords:
-            item.add_marker(skip)
+        if "live" in item.keywords and not run_live:
+            item.add_marker(skip_live)
+        if "simulator" in item.keywords and not run_sim:
+            item.add_marker(skip_sim)
