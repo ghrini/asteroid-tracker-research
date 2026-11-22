@@ -28,7 +28,7 @@ ARCSEC_S_PER_DEG_DAY = 3600.0 / 86400.0
 def good_target(jd):
     """A sky position that is high, away from the Moon, at `jd`."""
     lst = (astro.gmst_deg(jd) + astro.PALOMAR.lon_deg) % 360.0
-    for dha in (0, 30, -30, 60, -60, 90, -90, 120, -120):
+    for dha in (30, -30, 60, -60, 90, -90, 120, -120):   # not on the meridian: a German mount could not follow
         for dec in (30.0, 10.0, 50.0, 0.0):
             ra = (lst + dha) % 360.0
             if (astro.altitude_deg(ra, dec, jd) > 50 and astro.moon_separation_deg(ra, dec, jd) > 60
@@ -324,6 +324,15 @@ def test_fault_plate_solve_failure_persistent_aborts_after_two():
     rep = run(safe, req)
     assert_safely_stopped(sim, rep, "plate-solve")
     assert len(rep.exposures) == 2 and rep.good_exposures == 0  # stopped early, did not burn the night
+
+
+def test_fault_wrong_pointing_state_stops_before_any_exposure():
+    """The mount ends a slew looking the other way than its flip setting implies (a German mount whose flip
+    hour angle differs from the configuration): the meridian limits would be wrong, so nothing is exposed."""
+    sim, safe, req = make_world([Fault("wrong_pointing_state", start_command=1)])
+    rep = run(safe, req)
+    assert_safely_stopped(sim, rep, "meridian-flip setting differs")
+    assert rep.exposures == []
 
 
 def test_emergency_stop_works_even_during_a_communications_fault():

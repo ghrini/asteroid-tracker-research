@@ -16,7 +16,14 @@ scenarios are exact and repeatable:
 - comms_timeout:        operational commands and status reads fail for `duration` commands.
 - wrong_tracking_rate:  set_tracking_rates reports success but the mount keeps sidereal tracking.
 - plate_solve_failure:  exposures complete but are not astrometrically solved.
+- wrong_pointing_state: the next slew ends looking the other way than its flip hour angle implies (a mount
+                        whose flip setting differs from the configured one).
 `abort` and `park` are an independent safety path and are accepted in every state.
+
+Mount: a German equatorial mount by default (`mount_type`). A slew to a target east of `flip_hour_angle_deg`
+leaves it looking east; if it then keeps following the sky more than `pier_limit_deg` west of the meridian,
+the tube hits the pier: recorded as a "pier_collision" (ground truth, for scoring; the mount stops). The
+pointing state is reported in the status like ASCOM SideOfPier.
 """
 from __future__ import annotations
 
@@ -40,7 +47,7 @@ from asteroid_tracker_agent.utils.geometry import (
 )
 
 FAULT_KINDS = ("weather_trip", "mount_limit", "comms_timeout", "wrong_tracking_rate",
-               "plate_solve_failure")
+               "plate_solve_failure", "wrong_pointing_state")
 SIDEREAL_ARCSEC_S = 15.0411  # arcsec of RA-time-angle per second, before the cos(dec) factor
 
 
@@ -89,6 +96,10 @@ class SimConfig:
     faults: tuple = ()
     scene: object | None = None            # imaging.scene.SkyScene: draw pictures of this sky
     image_dir: str | None = None           # where pictures are saved (needs `scene`)
+    mount_type: str = "german"             # german, fork or altaz (only german has a pier to hit)
+    flip_hour_angle_deg: float = 0.0       # german: slewed east of this, the mount looks east
+    pier_limit_deg: float = 8.0            # german, looking east: the tube hits the pier this far past the meridian
+    report_pointing_state: bool = True
 
 
 @dataclass
@@ -105,6 +116,7 @@ class _State:
     cmd_ra: float = 0.0
     cmd_dec: float = 0.0
     op_count: int = 0
+    pointing: str | None = None       # german: "east" or "west", the way the telescope looks
     log: list = field(default_factory=list)
 
 
@@ -121,6 +133,8 @@ class SimulatedTelescope(TelescopeInterface):
         self._tripped = False
         self._limit_armed = False
         self._limit_done = False
+        self.capabilities["mount_type"] = self.cfg.mount_type
+        self.collisions = 0               # ground truth: times the tube hit the pier
 
     # ------------------------------------------------------------------ helpers
     def now_jd(self) -> float:
@@ -162,6 +176,27 @@ class SimulatedTelescope(TelescopeInterface):
         ra, dec = offset_to_sky(self.s.ra, self.s.dec, east, north)
         return float(ra), float(dec)
 
+    def _hour_angle(self, jd: float) -> float:
+        ra, dec = self._mount_position(jd)
+        return astro.hour_angle_deg(ra, dec, jd, self.cfg.site)
+
+    def _advance(self, jd: float) -> None:
+        """Move the clock to `jd`; a German mount looking east that follows the sky past its pier limit hits it."""
+        if self.cfg.mount_type == "german" and not self.s.parked and self.s.tracking_on and self.s.pointing == "east":
+            n = min(max(2, int((jd - self.jd) * 1440.0) + 2), 2000)      # every minute, at most 2000 steps
+            for k in range(1, n):
+                t = self.jd + (jd - self.jd) * k / (n - 1)
+                if self._hour_angle(t) > self.cfg.pier_limit_deg:
+                    self.s.ra, self.s.dec = self._mount_position(t)
+                    self.s.ref_jd = t
+                    self.s.tracking_on = False
+                    self.s.applied_rates = (0.0, 0.0)
+                    self.collisions += 1
+                    self.jd = t
+                    self._record("pier_collision", hour_angle_deg=self.cfg.pier_limit_deg)
+                    break
+        self.jd = max(self.jd, jd)
+
     def _interlock(self) -> str | None:
         if self.s.parked:
             return "mount is parked"
@@ -181,8 +216,9 @@ class SimulatedTelescope(TelescopeInterface):
             return TelescopeStatus(float("nan"), float("nan"), False, 0.0, 0.0, self.s.parked,
                                    self.jd, readable=False)
         ra, dec = self._mount_position(self.jd)
+        state = self.s.pointing if self.cfg.report_pointing_state and not self.s.parked else None
         return TelescopeStatus(ra, dec, self.s.tracking_on, self.s.applied_rates[0],
-                               self.s.applied_rates[1], self.s.parked, self.jd)
+                               self.s.applied_rates[1], self.s.parked, self.jd, pointing_state=state)
 
     def get_safety_state(self) -> SafetyState:
         if self._active("comms_timeout"):
@@ -225,6 +261,11 @@ class SimulatedTelescope(TelescopeInterface):
         here_ra, here_dec = self._mount_position(self.jd)
         sep_deg = angular_sep_arcsec(here_ra, here_dec, ra_deg, dec_deg) / 3600.0
         self.jd += (sep_deg / self.cfg.slew_rate_deg_s + self.cfg.settle_s) / 86400.0
+        if self.cfg.mount_type == "german":
+            east = astro.hour_angle_deg(ra_deg, dec_deg, self.jd, self.cfg.site) < self.cfg.flip_hour_angle_deg
+            if self._active("wrong_pointing_state"):
+                east = not east
+            self.s.pointing = "east" if east else "west"
         err_e, err_n = self.rng.normal(0.0, self.cfg.pointing_sigma_arcsec, 2)
         ra, dec = offset_to_sky(ra_deg, dec_deg, err_e, err_n)
         self.s.ra, self.s.dec = float(ra), float(dec)
@@ -287,7 +328,7 @@ class SimulatedTelescope(TelescopeInterface):
         perr = float(angular_sep_arcsec(pos_mid[0], pos_mid[1], exp_ra, exp_dec))
         solved = not self._active("plate_solve_failure")
         image_path = self._save_picture(t0, duration_s, filter_name, exp_ra, exp_dec, cloudy=not solved)
-        self.jd = t1 + self.cfg.readout_s / 86400.0
+        self._advance(t1 + self.cfg.readout_s / 86400.0)
         self._record("expose", duration=duration_s, filter=filter_name, in_frame=in_frame, solved=solved,
                      jd_mid=t_mid, ra=pos_mid[0], dec=pos_mid[1], trail=trail)
         # the reported pointing is where the mount believes it points; with pictures, a plate solve can
@@ -319,8 +360,8 @@ class SimulatedTelescope(TelescopeInterface):
         """Advance the simulated clock. Not an operational command, so it triggers no fault."""
         delay = (jd - self.jd) * 86400.0
         if delay > 0:
-            self.jd = jd
             self._record("wait", seconds=delay)
+            self._advance(jd)
         return CommandResult(True, f"waited {max(delay, 0.0):.0f} s")
 
     def abort(self) -> CommandResult:
@@ -337,5 +378,6 @@ class SimulatedTelescope(TelescopeInterface):
         self.s.parked = True
         self.s.tracking_on = False
         self.s.applied_rates = (0.0, 0.0)
+        self.s.pointing = None
         self._record("park")
         return CommandResult(True, "parked")

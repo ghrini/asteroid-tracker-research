@@ -64,8 +64,10 @@ matches the simulator's true one within 1".
 
 `run_night` runs a night on its own: `choose_fields` picks fields on the ecliptic near opposition (high for the
 next hours, away from the Moon, at least 5 deg apart); each field is visited twice, at least 30 minutes apart,
-through the safety gate; bad weather parks the mount and waits (asking again every 10 minutes); the Sun or the
-end of the night stops it; the mount is parked at the end. Then **all solved pictures of a field, from every
+through the safety gate; bad weather parks the mount and waits (asking again every 10 minutes); a field about
+to cross the meridian is visited after the meridian flip, so a German mount never follows it into the pier
+(`docs/TELESCOPE_CONNECTION.md`, "Mount limits"); the Sun or the end of the night stops it; the mount is
+parked at the end. Then **all solved pictures of a field, from every
 visit, go through the imaging chain together**. An object seen in two visits is "confirmed", one seen in a
 single visit is a "candidate". Then every object is checked against the known asteroids (next section).
 Outputs: `objects.csv` (with the identification) and `measurements.csv` (for any software), `report.psv`
@@ -85,6 +87,9 @@ opposition (64 deg up, the Moon set) with 10 planted asteroids (6 main-belt, 3 n
 |---|---|
 | clear night | all 6 visits completed; **10 of 10** planted asteroids found: 9 confirmed over two visits (all 6 main-belt ones, none of which is visible within one visit), the fast one a single-visit candidate; worst position error per object 0.10" to 0.31" |
 | `--weather 25` (weather turns bad after the first round and stays bad) | parked, waited and asked again every 10 minutes until the end of the night; only single-visit candidates (the 3 near-Earth-like objects and the fast one); the main-belt asteroids missed, as expected with one visit |
+
+With the mount limits (2026-11-22) the same demo waits twice for a field to pass the meridian (7 and 3 minutes;
+the fields are near opposition, so they transit around midnight) and still finds and identifies all 10.
 
 **Supervised mode** (review item M3) is in the safety gate itself: `SafeTelescope(..., approver=...)` asks
 before every execution, after a successful dry run, with a plain summary (target, altitude, start time,
@@ -162,7 +167,7 @@ astropy's geocentric position). Effect on E4: see `docs/PHASE3_AGENTS_REPORT.md`
   arcmin off; reference stars from Gaia for real fields (`imaging/catalog.py`) instead of the scene's.
 - Tracking at a target's rate (follow-up of fast objects) makes the stars trail; the renderer draws that, but
   the imaging chain expects round stars, so the loop uses sidereal tracking for now.
-- Everything listed in `docs/TELESCOPE_CONNECTION.md` (RA-rate sign on the sky, meridian limits, watchdog).
+- Everything listed in `docs/TELESCOPE_CONNECTION.md` (RA-rate sign on the sky, slew path, watchdog).
 
 ## Reproduce
 

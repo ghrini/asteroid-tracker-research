@@ -92,6 +92,25 @@ def test_slews_land_where_an_independent_altitude_azimuth_calculation_says(site)
     assert abs(((az_m - az + 180) % 360 - 180) * math.cos(math.radians(alt))) * 3600 < 30.0
 
 
+def test_the_simulator_is_a_german_mount_and_reports_which_way_it_looks(site):
+    """AlignmentMode gives the mount type; SideOfPier, read after slews east and west of the meridian, must
+    give the pointing state the safety layer expects from the hour angle (else every request would abort)."""
+    tel = make(site)
+    assert tel.capabilities.get("mount_type") == "german"
+    assert tel.unpark().ok
+    seen = {}
+    for ha in (-20.0, 20.0):                                  # 80 minutes east and west of the meridian
+        jd = tel.now_jd() + 20.0 / 86400.0
+        ra = (astro.gmst_deg(jd) + site.lon_deg - ha) % 360.0
+        for _ in range(3):
+            ra = (ra + astro.hour_angle_deg(ra, site.lat_deg, jd, site) - ha) % 360.0
+        res = tel.slew(ra, site.lat_deg)
+        assert res.ok, res.message
+        seen[ha] = tel.get_status().pointing_state
+    assert tel.park().ok
+    assert seen == {-20.0: "east", 20.0: "west"}, (seen, site)
+
+
 def test_rate_offsets_read_back_in_sky_units(site):
     tel = make(site)
     assert tel.unpark().ok and tel.set_tracking_rates(0.05, -0.02).ok

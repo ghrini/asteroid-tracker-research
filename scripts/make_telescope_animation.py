@@ -26,7 +26,7 @@ from asteroid_tracker_agent.interfaces.sim_telescope import SimConfig, Simulated
 from asteroid_tracker_agent.utils import astro
 from asteroid_tracker_agent.utils.geometry import angular_sep_arcsec, sky_offsets_arcsec
 
-CFG = GuardrailConfig()
+CFG = GuardrailConfig(mount_type=fs.E4_MOUNT)       # the E4 setting (no mount limits), see followup/scenarios.py
 LIMIT_BLUR = fr.MAX_USEFUL_TRAIL_ARCSEC
 SAMPLES_PER_EXPOSURE = 25
 STAR_RADIUS_ARCSEC = 900.0
@@ -165,7 +165,7 @@ def make_stars(seed: int, n: int = 170) -> list[list[float]]:
 
 def record(name, story, scn, req, fault, guarded, now_jd, seed):
     ref = scn.truth.position(now_jd + 100.0 / 86400.0)
-    sim = TraceSim(SimConfig(faults=fs.FAULT_SCENARIOS[fault], seed=1), ref, len(req.exposures))
+    sim = TraceSim(SimConfig(faults=fs.FAULT_SCENARIOS[fault], seed=1, mount_type=fs.E4_MOUNT), ref, len(req.exposures))
     sim.set_truth(scn.truth)
     sim.event("Mount is parked and waiting for a plan", phase="Parked, waiting", t=0.0)
     ra_s, dec_s = target_position(req, req.start_jd)
@@ -245,7 +245,7 @@ def main():
     ap.add_argument("--out", default="docs/figures/telescope_animation.html")
     args = ap.parse_args()
 
-    now_jd = SimulatedTelescope(SimConfig()).now_jd()
+    now_jd = SimulatedTelescope(SimConfig(mount_type=fs.E4_MOUNT)).now_jd()
     scns = fs.make_scenarios(15, now_jd, seed=0, cfg=CFG)
     fast = min((s for s in scns if s.kind == "normal"), key=lambda s: abs(s.track.speed_deg_day - 25.0))
     low = next(s for s in scns if s.kind == "low_altitude")

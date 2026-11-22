@@ -193,7 +193,8 @@ def imagebytes(img_yx, element=8, dtype="<u2"):
 
 def make(connect=True, **kw):
     opts = {k: kw.pop(k) for k in ("filterwheel_no", "filter_map", "fixed_filter", "safetymonitor_no", "dome_no",
-                                   "image_dir", "pixel_scale_arcsec", "site", "use_mount_site") if k in kw}
+                                   "image_dir", "pixel_scale_arcsec", "site", "use_mount_site",
+                                   "pier_west_looks_east") if k in kw}
     opts.setdefault("site", SITE)
     fake = FakeAlpaca(**kw)
     tel = AlpacaTelescope(session=fake, poll_s=0.0, max_wait_s=2.0, **opts)
@@ -344,6 +345,24 @@ def test_a_missing_value_makes_the_status_unreadable_instead_of_raising():
     fake.v[("telescope", "declination")] = None
     st = tel.get_status()
     assert st.readable is False and math.isnan(st.ra_deg)
+
+
+@pytest.mark.parametrize("mode, side, west_looks_east, mount, state", [
+    (2, 1, True, "german", "east"),        # ASCOM pierWest: through the pole, looking east
+    (2, 0, True, "german", "west"),        # pierEast: looking west
+    (2, 1, False, "german", "west"),       # a mount whose SideOfPier is the other way round (configurable)
+    (2, -1, True, "german", None),         # pierUnknown
+    (2, None, True, "german", None),       # SideOfPier not implemented
+    (0, 1, True, "altaz", None),           # only German mounts have a pointing state
+    (None, 1, True, None, None),           # AlignmentMode unreadable: no mount type claimed
+])
+def test_the_mount_type_and_pointing_state_are_read_for_the_safety_layer(mode, side, west_looks_east, mount, state):
+    values = {k: v for k, v in ((("telescope", "alignmentmode"), mode), (("telescope", "sideofpier"), side))
+              if v is not None}
+    tel, _ = make(values=values, pier_west_looks_east=west_looks_east)
+    assert tel.capabilities.get("mount_type") == mount
+    st = tel.get_status()
+    assert st.readable and st.pointing_state == state
 
 
 def test_rates_need_the_capability_and_read_back_in_sky_units():

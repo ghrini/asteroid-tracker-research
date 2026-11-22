@@ -223,3 +223,23 @@ def test_the_night_says_which_objects_are_known_and_reports_their_numbers(clear_
     assert res.outputs["ades_problems"] == []
     summary = json.loads((Path(res.outputs["objects_file"]).parent / "summary.json").read_text())
     assert summary["identification"] == {"known": 3, "unknown": 2, "possibly_known": 1}
+
+
+def test_a_field_about_to_cross_the_meridian_is_visited_after_the_flip(tmp_path):
+    """A German mount must not follow a field past the meridian looking east: the visit waits for the flip."""
+    ra = (astro.gmst_deg(JD0) + SITE.lon_deg + 0.5) % 360.0
+    for _ in range(3):                                    # 2 minutes (0.5 deg) east of the meridian
+        ra = (ra + astro.hour_angle_deg(ra, 20.0, JD0, SITE) + 0.5) % 360.0
+    field = Field("M1", ra, 20.0)
+    sky = SkyAtlas([SkyScene.around(ra, 20.0, (), CameraModel(), seed=3)])
+    sim = SimulatedTelescope(SimConfig(site=SITE, scene=sky, image_dir=str(tmp_path / "pictures"), seed=4))
+    safe = SafeTelescope(PlateSolvingTelescope(sim, sky.catalog_for), GuardrailConfig(site=SITE))
+    said = []
+    res = run_night(safe, [field], sky.catalog_for, tmp_path / "night",
+                    NightConfig(visits_per_field=1, exposures_per_visit=3), log=said.append)
+    assert [v.status for v in res.visits] == ["completed"], res.visits
+    assert any("pass the meridian" in s for s in said)
+    events = [json.loads(ln) for ln in (tmp_path / "night" / "night_log.jsonl").read_text().splitlines()]
+    assert any(e["event"] == "meridian_wait" for e in events)
+    slew_ha = astro.hour_angle_deg(ra, 20.0, res.visits[0].jd, SITE)
+    assert slew_ha > 0 and sim.collisions == 0

@@ -37,15 +37,22 @@ def auc(scores: np.ndarray, y: np.ndarray) -> float:
 
 
 def tpr_at_fpr(scores: np.ndarray, y: np.ndarray, target_fpr: float) -> float:
-    """Share of real tracklets kept when the threshold admits at most `target_fpr` of false links."""
+    """Share of real tracklets kept by the best threshold rule `score >= t` that accepts at most `target_fpr`
+    of false links. Tied scores are kept or rejected together (no random tie-breaking), so the result is an
+    operating point a deterministic method can really use; accepting nothing (0.0) is always allowed.
+
+    (Until 2026-11-22 this used one threshold `score > neg[floor(0.95 n)]`, which rejected every score tied
+    with that false link: review item M8. Methods with few distinct scores, like the LLM's stated
+    probabilities, were understated.)"""
     scores, y = np.asarray(scores, float), np.asarray(y).astype(int)
-    neg = np.sort(scores[y == 0])
-    if len(neg) == 0:
+    neg, pos = np.sort(scores[y == 0]), np.sort(scores[y == 1])
+    if len(neg) == 0 or len(pos) == 0:
         return float("nan")
-    k = int(np.floor((1 - target_fpr) * len(neg)))
-    thr = neg[min(k, len(neg) - 1)]
-    pred = scores > thr
-    return float(pred[y == 1].mean())
+    t = np.unique(scores)
+    fpr = (len(neg) - np.searchsorted(neg, t, side="left")) / len(neg)
+    tpr = (len(pos) - np.searchsorted(pos, t, side="left")) / len(pos)
+    ok = fpr <= target_fpr + 1e-12
+    return float(tpr[ok].max()) if ok.any() else 0.0
 
 
 def bootstrap_ci(values_fn, n: int, n_boot: int = 1000, seed: int = 0, alpha: float = 0.05):

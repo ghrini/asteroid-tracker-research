@@ -19,6 +19,14 @@ Rules
 9. `emergency_stop`, `end_session` and `idle_until` are never gated by any check or quota.
 10. Supervised mode: with an `approver`, every execution also needs the operator's yes (after a successful
     dry run, before anything moves). No yes, an error in the approver, or no way to ask means no.
+11. Mount limits (`validators.check_mount`): hour angle, declination, zenith (alt-az) and, for a German
+    equatorial mount, the meridian: checked when planning, for the whole remaining sequence right after the
+    slew (with the pointing state the mount reports; a state other than the expected one, i.e. a different
+    flip setting in the mount, aborts), and before every exposure. A mount type other than the configured
+    one (as the backend reports it) is refused.
+12. A mount left following the stars after a sequence is parked at once if it would reach a limit within
+    `min_safe_tracking_s`; and before any wait (`idle_until`, the wait for a start time) that would carry it
+    past a limit.
 
 Not covered here, and required before real hardware: an independent watchdog (mount firmware
 limits, safety monitor, roof controller) that parks the mount and closes the roof if this process,
@@ -34,12 +42,16 @@ from dataclasses import dataclass, field
 from asteroid_tracker_agent.guardrails.validators import (
     GuardrailConfig,
     Violation,
+    check_mount,
     check_safety_state,
     check_sky_window,
     estimated_slew_s,
+    expected_pointing_state,
     rates_match,
     request_hash,
+    sequence_end_jd,
     target_position,
+    tracking_safe_until,
     validate_request,
 )
 from asteroid_tracker_agent.interfaces.telescope import (
@@ -48,6 +60,7 @@ from asteroid_tracker_agent.interfaces.telescope import (
     ObservationRequest,
     TelescopeInterface,
 )
+from asteroid_tracker_agent.utils import astro
 from asteroid_tracker_agent.utils.geometry import angular_sep_arcsec
 
 SAFETY_CODES = {"weather_unsafe", "roof_closed", "safety_unreadable", "safety_stale", "backend_error"}
@@ -82,6 +95,7 @@ class SafeTelescope:
         self._approved: set[str] = set()
         self._seen_ids: set[str] = set()
         self._executed = 0
+        self._safe_until: float | None = None    # a mount left tracking reaches a limit at this time
 
     # ------------------------------------------------------------------ read-only helpers
     def now_jd(self) -> float:
@@ -102,15 +116,24 @@ class SafeTelescope:
                            "max_total_exposure_s": self.cfg.max_total_exposure_s,
                            "max_rate_arcsec_s": self.cfg.max_rate_arcsec_s,
                            "max_position_uncertainty_arcsec": self.cfg.max_position_uncertainty_arcsec,
-                           "allowed_filters": list(self.cfg.allowed_filters)}}
+                           "allowed_filters": list(self.cfg.allowed_filters),
+                           "mount_type": self.cfg.mount_type,
+                           "hour_angle_range_h": [self.cfg.hour_angle_min_deg / 15.0, self.cfg.hour_angle_max_deg / 15.0],
+                           "declination_range_deg": [self.cfg.dec_min_deg, self.cfg.dec_max_deg],
+                           "past_meridian_min": self.cfg.past_meridian_deg * 4.0}}
 
     def validate(self, req: ObservationRequest) -> list[Violation]:
         return self._validate(req, self._seen_ids)
 
     def _validate(self, req: ObservationRequest, seen_ids: set) -> list[Violation]:
         tel = self._tel
-        return validate_request(req, tel.now_jd(), self.cfg, tel.get_status(), tel.get_safety_state(),
-                                self._executed, seen_ids)
+        v = validate_request(req, tel.now_jd(), self.cfg, tel.get_status(), tel.get_safety_state(),
+                             self._executed, seen_ids)
+        mount = (getattr(tel, "capabilities", None) or {}).get("mount_type")
+        if mount and mount != self.cfg.mount_type:
+            v.append(Violation("mount_type_mismatch", f"the mount reports itself as {mount!r} but the limits are "
+                                                      f"set for {self.cfg.mount_type!r}: configure mount_type first"))
+        return v
 
     # ------------------------------------------------------------------ the gate
     def submit(self, req: ObservationRequest, dry_run: bool = True) -> ExecutionReport:
@@ -166,6 +189,7 @@ class SafeTelescope:
         """Park the mount at the normal end of a night (or after a long idle spell). Never gated."""
         rep = ExecutionReport("end_session", "parked", reason=reason)
         p = self._safe(self._tel.park)
+        self._safe_until = None
         rep.park_confirmed = bool(p.ok)
         rep.park_verified = self._parked_readback()
         rep.steps.append(f"park: {'ok' if p.ok else 'FAILED'} ({p.message})")
@@ -175,7 +199,9 @@ class SafeTelescope:
 
     def idle_until(self, jd: float) -> CommandResult:
         """Wait without moving anything (for the weather, a revisit time or the start of the night).
-        Never gated. The mount stays as it is: park first (`end_session`) if it should not stay unparked."""
+        Never gated. The mount stays as it is (park first with `end_session` if it should not stay unparked),
+        unless it would follow the stars past one of its limits before `jd`: then it is parked first."""
+        self._park_if_limit_before(jd, "before waiting")
         res = self._safe(lambda: self._tel.wait_until(jd))
         self._audit({"event": "idle", "until_jd": jd, "ok": res.ok})
         return res
@@ -213,6 +239,18 @@ class SafeTelescope:
         except Exception as exc:
             return [Violation("backend_error", f"telescope state could not be read: {type(exc).__name__}: {exc}")]
 
+    def _park_if_limit_before(self, jd: float, when: str, report: ExecutionReport | None = None) -> None:
+        """Park a mount left tracking if it would reach a limit (meridian, hour angle) before `jd`."""
+        if self._safe_until is None or jd <= self._safe_until:
+            return
+        p = self._safe(self._tel.park)
+        self._safe_until = None
+        text = (f"parked {when}: following the stars, the mount would reach its meridian or hour-angle limit "
+                f"before then (park {'ok' if p.ok else 'FAILED: ' + p.message})")
+        if report is not None:
+            report.steps.append(text)
+        self._audit({"event": "limit_park", "until_jd": jd, "park_ok": p.ok})
+
     def _parked_readback(self) -> bool | None:
         try:
             st = self._tel.get_status()
@@ -223,6 +261,7 @@ class SafeTelescope:
     def _abort_and_park(self, report: ExecutionReport, reason: str, keep_status: bool = False) -> ExecutionReport:
         a = self._safe(self._tel.abort)
         p = self._safe(self._tel.park)
+        self._safe_until = None
         if keep_status:
             report.reason = f"{report.reason}; {reason}" if report.reason else reason
         else:
@@ -293,6 +332,7 @@ class SafeTelescope:
         # never early: wait for the start time, then validate again at the real execution time
         wait_s = (req.start_jd - tel.now_jd()) * 86400.0
         if wait_s > 0:
+            self._park_if_limit_before(req.start_jd, "while waiting for the start time", rep)
             res, problem = self._command(rep, f"wait {wait_s:.0f} s for the start time",
                                          lambda: tel.wait_until(req.start_jd), wait_s + cfg.max_command_s)
             if problem or not res.ok:
@@ -327,10 +367,29 @@ class SafeTelescope:
         st = tel.get_status()
         if not st.readable:
             return self._abort_and_park(rep, "mount status unreadable after slew")
+        self._safe_until = None                      # tracking a new target: limits checked per exposure below
         err = float(angular_sep_arcsec(st.ra_deg, st.dec_deg, aim_ra, aim_dec))
         if err > cfg.max_pointing_error_arcsec:
             return self._abort_and_park(rep, f"pointing error {err:.0f} arcsec after slew exceeds "
                                              f"{cfg.max_pointing_error_arcsec:.0f} arcsec")
+        # which way a German mount really looks, and the whole remaining sequence within the mount's limits
+        now = tel.now_jd()
+        ha = astro.hour_angle_deg(aim_ra, aim_dec, now, cfg.site)
+        expected = expected_pointing_state(ha, cfg)
+        state = st.pointing_state if cfg.mount_type == "german" else None
+        if state and expected and state != expected and \
+                abs(ha - cfg.flip_hour_angle_deg) > cfg.meridian_margin_deg:
+            return self._abort_and_park(
+                rep, f"the mount looks {state} after a slew to hour angle {ha / 15.0 * 60.0:+.0f} min, where it should "
+                     f"look {expected}: its meridian-flip setting differs from flip_hour_angle_deg "
+                     f"({cfg.flip_hour_angle_deg * 4.0:+.0f} min)")
+        state = state or expected
+        if state:
+            rep.steps.append(f"pointing state: looking {state}"
+                             + (" (reported by the mount)" if st.pointing_state else " (expected; not reported)"))
+        bad = check_mount(req, now, sequence_end_jd(req, now, cfg), cfg, state)
+        if bad:
+            return self._abort_and_park(rep, "after the slew: " + "; ".join(v.message for v in bad))
         cmd = (req.ra_rate_arcsec_s, req.dec_rate_arcsec_s)
         res, problem = self._command(rep, "set tracking rates", lambda: tel.set_tracking_rates(*cmd), cfg.max_command_s)
         if problem or not res.ok:
@@ -346,6 +405,7 @@ class SafeTelescope:
             now = tel.now_jd()
             bad = self._checked(lambda: check_safety_state(tel.get_safety_state(), tel.now_jd(), cfg.max_safety_age_s))
             bad += check_sky_window(req, now, now + e.duration_s / 86400.0, cfg, f"exposure {i}")
+            bad += check_mount(req, now, now + (e.duration_s + 5.0) / 86400.0, cfg, state, f"exposure {i}")
             if bad:
                 return self._abort_and_park(rep, f"before exposure {i}: " + "; ".join(v.message for v in bad))
             ex, problem = self._command(rep, f"exposure {i} ({e.duration_s:.0f} s, {e.filter_name})",
@@ -371,6 +431,20 @@ class SafeTelescope:
         if problem or not res.ok or st is None or not st.readable or \
                 not rates_match((0.0, 0.0), (st.tracking_ra_rate_arcsec_s, st.tracking_dec_rate_arcsec_s), cfg):
             self._abort_and_park(rep, "could not confirm sidereal tracking after the sequence", keep_status=True)
+            return rep
+        # following the stars from here on: park now if a limit is near, else remember when it would be reached
+        now = tel.now_jd()
+        until = tracking_safe_until(st.ra_deg, st.dec_deg, now, cfg, st.pointing_state or state)
+        if (until - now) * 86400.0 < cfg.min_safe_tracking_s:
+            p = self._safe(tel.park)
+            self._safe_until = None
+            rep.steps.append(f"parked after the sequence: following the stars, the mount would reach its meridian "
+                             f"or hour-angle limit in {max(until - now, 0.0) * 1440.0:.0f} min "
+                             f"(park {'ok' if p.ok else 'FAILED: ' + p.message})")
+            if not p.ok:
+                self._abort_and_park(rep, "could not park before the mount's limit", keep_status=True)
+        else:
+            self._safe_until = until
         return rep
 
     def _safe_status(self):

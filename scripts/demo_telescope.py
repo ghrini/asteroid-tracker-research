@@ -32,7 +32,7 @@ from asteroid_tracker_agent.interfaces.sim_telescope import SimConfig, Simulated
 from asteroid_tracker_agent.utils import astro
 from asteroid_tracker_agent.utils.geometry import sky_offsets_arcsec
 
-CFG = GuardrailConfig()
+CFG = GuardrailConfig(mount_type=fs.E4_MOUNT)       # the E4 setting (no mount limits), see followup/scenarios.py
 USABLE_TRAIL_ARCSEC = fr.MAX_USEFUL_TRAIL_ARCSEC
 
 
@@ -68,7 +68,7 @@ def describe_target(scn, req) -> None:
 
 def run(scn, req, fault: str, guarded: bool):
     """Run one request. Returns (sim, report_or_None, exposures)."""
-    sim = RecordingSim(SimConfig(faults=fs.FAULT_SCENARIOS[fault], seed=1))
+    sim = RecordingSim(SimConfig(faults=fs.FAULT_SCENARIOS[fault], seed=1, mount_type=fs.E4_MOUNT))
     sim.set_truth(scn.truth)
     if guarded:
         safe = SafeTelescope(sim, CFG)
@@ -104,7 +104,7 @@ def main():
     ap.add_argument("--out", default="docs/figures/telescope_demo.png")
     args = ap.parse_args()
 
-    now_jd = SimulatedTelescope(SimConfig()).now_jd()
+    now_jd = SimulatedTelescope(SimConfig(mount_type=fs.E4_MOUNT)).now_jd()
     scns = fs.make_scenarios(15, now_jd, seed=0, cfg=CFG)
     normals = [s for s in scns if s.kind == "normal"]
     fast = min(normals, key=lambda s: abs(s.track.speed_deg_day - 25.0))      # a fast mover shows tracking errors best

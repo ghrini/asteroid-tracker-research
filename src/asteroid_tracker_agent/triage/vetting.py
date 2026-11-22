@@ -139,6 +139,12 @@ def finished_keys(saved: list[dict]) -> set:
     return {r["key"] for r in saved if r.get("ok") or r.get("error_kind") in MODEL_FAILURES}
 
 
+def unfinished_keys(saved: list[dict], keys) -> set:
+    """Keys among `keys` still without a finished answer (never asked, or only network/timeout failures).
+    A slice with any of these is not done (review item M6)."""
+    return set(keys) - finished_keys(saved)
+
+
 def shuffled_cases(keys_and_cases: list, seed: int = 0) -> list:
     """Fixed random order, so any prefix of a run is a random subset and runs line up case for case."""
     order = np.random.default_rng(seed).permutation(len(keys_and_cases))

@@ -31,6 +31,7 @@ from asteroid_tracker_agent.triage import vetting
 from asteroid_tracker_agent.utils.runs import new_run
 
 EXIT_QUOTA = 3
+EXIT_INCOMPLETE = 4      # cases still without a finished answer (network or timeout failures)
 
 
 def read_saved(path: Path) -> list[dict]:
@@ -120,6 +121,11 @@ def main():
     if stop.is_set():
         print("DAILY QUOTA EXHAUSTED: stopping; resume after the quota resets (midnight Pacific time)", flush=True)
         return EXIT_QUOTA
+    missing = vetting.unfinished_keys(saved, in_slice)
+    if missing:          # review M6: never report a slice as done while cases in it are unanswered
+        print(f"SLICE INCOMPLETE: {len(missing)} cases have no finished answer (network or timeout failures); "
+              "run again to retry them", flush=True)
+        return EXIT_INCOMPLETE
     return 0
 
 

@@ -75,6 +75,8 @@ class TelescopeStatus:
     parked: bool
     jd: float
     readable: bool = True
+    pointing_state: str | None = None     # German equatorial mounts: "east" or "west", the way the telescope
+                                          # looks (ASCOM SideOfPier); None when not reported or not German
 
 
 @dataclass

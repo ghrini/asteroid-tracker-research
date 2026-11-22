@@ -6,6 +6,8 @@
    one closed loop (`observe_and_measure`: safety gate, pictures, plate solving, moving objects).
    - Weather or roof not safe: park, wait `weather_wait_s`, try again (until the night ends).
    - The Sun up: the night is over. A field too low or too near the Moon: skipped this round.
+   - A field about to cross the meridian (German mount): its visit starts after the meridian flip
+     (`validators.mount_safe_start`), so the mount never follows it into the pier.
    - Supervised mode lives in the gate (`SafeTelescope(approver=...)`): a refused visit is just skipped.
    At the end (or when stopped) the mount is parked.
 3. `measure_fields` runs the imaging chain on ALL solved pictures of a field together (every visit), so
@@ -27,13 +29,14 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from asteroid_tracker_agent.guardrails.safe_telescope import SafeTelescope
+from asteroid_tracker_agent.guardrails.validators import mount_safe_start
 from asteroid_tracker_agent.imaging import pipeline
 from asteroid_tracker_agent.imaging.projection import radec_to_std
 from asteroid_tracker_agent.interfaces.solving_telescope import CatalogFor
@@ -165,13 +168,24 @@ def run_night(safe: SafeTelescope, fields: list[Field], catalog_for: CatalogFor,
                 start = now + cfg.start_delay_s / 86400.0
                 if f.name in last_visit:
                     start = max(start, last_visit[f.name] + cfg.min_revisit_s / 86400.0)
-                if (start - now) * 86400.0 > safe.cfg.max_wait_for_start_s - 60.0:
-                    safe.idle_until(start - 60.0 / 86400.0)
                 req = ObservationRequest(f"{f.name}-v{number}", f.name, f.ra_deg, f.dec_deg, start, 0.0, 0.0,
                                          tuple(Exposure(cfg.exposure_s, cfg.filter_name)
                                                for _ in range(cfg.exposures_per_visit)),
                                          position_uncertainty_arcsec=cfg.position_uncertainty_arcsec,
                                          reason=f"night survey: field {f.name}, visit {number}")
+                flip = mount_safe_start(req, start, safe.cfg)
+                if flip > start:                            # it would cross the meridian: start after the flip
+                    if flip + sequence_s / 86400.0 > night_end_jd:
+                        ended, stop = "no time left before the end of the night", True
+                        break
+                    if not weather_waits:
+                        say(f"{f.name} visit {number}: waiting {(flip - start) * 1440.0:.0f} min for the field to "
+                            "pass the meridian (the mount must not follow it into the pier)")
+                    note({"event": "meridian_wait", "field": f.name, "minutes": round((flip - start) * 1440.0, 1)})
+                    start = flip
+                    req = replace(req, start_jd=start)
+                if (start - now) * 86400.0 > safe.cfg.max_wait_for_start_s - 60.0:
+                    safe.idle_until(start - 60.0 / 86400.0)
                 res = observe_and_measure(safe, req, catalog_for, out / f.name / f"visit{number}", imaging_cfg,
                                           cfg.station)
                 codes = {v.code for v in res.report.violations}

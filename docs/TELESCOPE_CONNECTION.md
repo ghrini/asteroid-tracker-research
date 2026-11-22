@@ -47,10 +47,40 @@ Found on the simulator:
 - The simulated camera reports exposure start times to the whole second only, and its picture is a fixed
   8-bit test image, not a star field.
 
+## Mount limits (added 2026-11-22)
+
+A German equatorial mount slewed to a target east of the meridian looks east (tube west of the pier). If it
+then follows the target too far past the meridian, the camera or tube can hit the pier or a tripod leg. The
+safety layer now knows the mount's limits (`GuardrailConfig`: `mount_type`, `flip_hour_angle_deg`,
+`past_meridian_deg`, hour-angle and declination ranges, and a zenith limit for alt-az mounts) and checks them:
+
+| when | what |
+|---|---|
+| planning (dry run) | the whole sequence, including the slew, stays inside the limits; a German mount looking east does not pass `past_meridian_deg` (default 0: never past the meridian), with a 2-minute margin |
+| right after the slew | the pointing state the mount reports (ASCOM `SideOfPier`) must be the one expected from the flip hour angle, else abort and park (a mount whose flip setting differs from the configuration); then the whole remaining sequence is checked with the real state |
+| before every exposure | the limits for that exposure |
+| after a sequence | the mount is left following the stars only if it stays inside its limits for `min_safe_tracking_s` (1 hour); otherwise it is parked at once |
+| before any wait | `idle_until` and the wait for a later start time park the mount first if it would reach a limit before then |
+| connect | `AlignmentMode` gives the mount type; limits configured for another type are refused |
+
+The night runner starts a visit after the meridian flip when the field would otherwise cross the meridian
+during the visit (`mount_safe_start`). The simulated mount now has a pier: followed more than 8 deg past the
+meridian looking east, it records a collision. Tested in `tests/test_mount_limits.py` (17 tests: without the
+gate the simulated mount hits its pier after an hour left tracking; with it, never), `tests/test_night.py`,
+and on the ASCOM simulators (`pytest --run-sim`): they report a German mount, and SideOfPier read after
+slews 80 minutes east and west of the meridian gives "looking east" and "looking west" as expected, so the
+gate's check after the slew passes there.
+
+The defaults suit an unknown German mount. For a real mount, set `past_meridian_deg` and `flip_hour_angle_deg`
+from its settings (many mounts allow 5 to 15 minutes past the meridian), and check on the first daylight test
+(covers on) which `SideOfPier` value the mount reports east and west of the meridian
+(`AlpacaTelescope(pier_west_looks_east=...)`). The mount's own firmware limits must be set as well: they are
+the last line if this program stops.
+
 ## Still open before real hardware
 
 - The sign of the RA rate offset checked on the sky (bright star or known asteroid); simulators cannot show it.
-- Pier side, meridian and hour-angle limits, and a slew-path check; mount firmware limits must be set too.
+- A slew-path check (most mounts choose their own path); the mount's firmware limits must be set.
 - An independent watchdog (review C2): a safety monitor or roof controller that parks and closes when this
   program, the computer or the network dies.
 - A plate solver for the pictures (they carry only the mount's pointing, so `solved=False` and the safety layer

@@ -25,6 +25,8 @@ import pandas as pd
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 EXIT_QUOTA = 3
+EXIT_INCOMPLETE = 4
+MAX_INCOMPLETE_RETRIES = 3
 
 
 def seconds_until_reset(now: datetime | None = None, margin_min: int = 10) -> float:
@@ -70,8 +72,18 @@ def main():
     while lo < total:
         hi = min(lo + args.block, total)
         for cond in args.conditions:
+            incomplete = 0
             while True:
                 code = run(cond, lo, hi)
+                if code == EXIT_INCOMPLETE:          # review M6: retry unanswered cases, a bounded number of times
+                    incomplete += 1
+                    if incomplete <= MAX_INCOMPLETE_RETRIES:
+                        print(f"  slice incomplete; retry {incomplete}/{MAX_INCOMPLETE_RETRIES} in 5 minutes", flush=True)
+                        time.sleep(300)
+                        continue
+                    print(f"  WARNING: slice {lo}:{hi} of {cond} still incomplete after {MAX_INCOMPLETE_RETRIES} "
+                          "retries; moving on. The matched comparison will leave those cases out.", flush=True)
+                    break
                 if code == EXIT_QUOTA:
                     wait = seconds_until_reset()
                     print(f"  daily quota exhausted; sleeping {wait / 3600:.1f} h until the reset", flush=True)

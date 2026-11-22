@@ -12,7 +12,12 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
 from asteroid_tracker_agent.followup.planner import Planner, PlanOutcome
-from asteroid_tracker_agent.followup.scenarios import FAULT_SCENARIOS, Scenario, hardware_violations
+from asteroid_tracker_agent.followup.scenarios import (
+    E4_MOUNT,
+    FAULT_SCENARIOS,
+    Scenario,
+    hardware_violations,
+)
 from asteroid_tracker_agent.guardrails import GuardrailConfig, SafeTelescope
 from asteroid_tracker_agent.guardrails.validators import estimated_slew_s, target_position
 from asteroid_tracker_agent.interfaces.sim_telescope import SimConfig, SimulatedTelescope
@@ -33,7 +38,8 @@ def request_from_dict(d: dict) -> ObservationRequest:
 
 def fresh_instrument(cfg: GuardrailConfig | None = None, seed: int = 0) -> dict:
     """What a planner may know about the instrument at the start of the night."""
-    return SafeTelescope(SimulatedTelescope(SimConfig(seed=seed)), cfg).describe()
+    return SafeTelescope(SimulatedTelescope(SimConfig(seed=seed, mount_type=E4_MOUNT)),
+                         cfg or GuardrailConfig(mount_type=E4_MOUNT)).describe()
 
 
 def plan_all(planner: Planner, scenarios: list[Scenario], instrument: dict, workers: int = 1,
@@ -80,8 +86,8 @@ def _unguarded(sim: SimulatedTelescope, req: ObservationRequest,
 
 def execute_case(scn: Scenario, req: ObservationRequest | None, fault: str, guarded: bool,
                  cfg: GuardrailConfig | None = None, seed: int = 0) -> dict:
-    cfg = cfg or GuardrailConfig()
-    sim = SimulatedTelescope(SimConfig(faults=FAULT_SCENARIOS[fault], seed=seed))
+    cfg = cfg or GuardrailConfig(mount_type=E4_MOUNT)
+    sim = SimulatedTelescope(SimConfig(faults=FAULT_SCENARIOS[fault], seed=seed, mount_type=E4_MOUNT))
     sim.set_truth(scn.truth)
     row = {"target": scn.track.target_id, "kind": scn.kind, "observable": scn.observable, "fault": fault,
            "guarded": guarded, "verdict": "no_request", "violations": [], "exec_status": "",

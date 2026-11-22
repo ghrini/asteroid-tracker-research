@@ -75,11 +75,17 @@ The learned models trained on real data reject nearly every fast mover (8-16% at
 |---|---|---|---|---|---|
 | gradient boosting, real + injected | 0.996 | 0.993 | 0.037 | 0.99 / 0.86 / 0.80 | 0.993 |
 | gradient boosting, real only | 0.997 | 0.993 | 0.040 | 0.99 / 0.16 / 0.00 | 0.993 |
-| logistic regression, real only | 0.994 | 0.973 | 0.047 | 0.99 / 0.08 / 0.00 | 0.983 |
+| logistic regression, real only | 0.994 | 0.973 | 0.047 | 0.99 / 0.08 / 0.00 | 0.997 |
 | rate rule (reject above 1 deg/day) | 0.880 | 0.993 | 0.233 | 1.00 / 0.50 / 0.00 | 0.000 |
 | **LLM zero-shot** (p_real >= 0.5) | **0.978** (0.969-0.985) | 0.933 | **0.093** (0.062-0.128) | 0.88 / 0.56 / 0.52 | 0.820 |
 | **LLM few-shot** (p_real >= 0.5) | **0.966** (0.953-0.977) | 0.913 | **0.087** (0.057-0.117) | 0.86 / 0.72 / 0.60 | 0.810 |
 | LLM zero-shot, "uncertain" counted as accept | 0.978 | 0.993 | 0.337 | 0.99 / 0.85 / 0.71 | 0.820 |
+
+The last column was recomputed on 2026-11-22 after review item M8: it now takes the best threshold rule
+`score >= t` that lets at most 5% of false links through, keeping tied scores together (the earlier rule
+dropped every score tied with the threshold). The LLM values are unchanged (0.820 zero-shot, 95% interval
+0.788-0.936; 0.810 few-shot), as are gradient boosting's; logistic regression rose from 0.983 to 0.997. The
+rate rule's 0.000 is real: its only threshold lets 23% of false links through.
 
 **Against the E3 success rule (at least 95% of real tracklets kept at no more than 5% false links, and at least half of injected movers accepted at 1 and 3 deg/day): not met.** The movers part is met (zero-shot 56% / 52%, few-shot 72% / 60%); the first part is not: at 5% false links the LLM keeps 82% (zero-shot) and 81% (few-shot) of real tracklets, against 99.3% for gradient boosting. At its own threshold it lets through about two and a half times as many false links (9.3% against 3.7%) while keeping fewer real tracklets (93.3% against 99.3%). Both LLM conditions accept far more fast movers than the real-only trained models (0-16%), but fewer than the trained model that saw injected movers (86% / 80%). The development number (AUC 0.990 on tune nights) was optimistic: the test AUC is 0.978. Few-shot examples shifted the operating point (fewer "uncertain", more movers accepted) but ranked worse (AUC 0.966 against 0.978) and cost 4 times the tokens.
 
@@ -106,6 +112,8 @@ Setup: 60 synthetic targets (15 each: normal, low altitude, near the Moon, stale
 The review also found that completed sequences left the mount at the target's tracking rates (H1), that safety was only checked between exposures (H5), and that the absolute rate-readback tolerance let a slow, ignored rate through (M1). All five were fixed in `guardrails/` (rules 3 and 5 to 8 in `safe_telescope.py`), with 17 regression tests in `tests/test_safety_fixes.py`; 16 of them fail on the previous code (the 17th guards behaviour the old code already had). E4 was then re-run with the fixed gate on the saved plans (no new LLM calls; `runs/20261117T030824Z_followup-llm-fixed-gate`), with one more scripted mistake, "start time 5 hours ahead", which reproduces C1 inside E4. Every earlier number was unchanged; the new mistake was refused 15 of 15 times (9 as too early at execution time, 6 already at planning for low altitude).
 
 **The Moon was in the wrong place, and E4 was re-run (2026-11-21).** `utils/astro.py` converted the Moon's position to ICRS, which is centred on the solar system's barycentre; seen from there the Moon sits next to the Earth, opposite the Sun. Every Moon check (the gate's 30 deg rule, the oracle, the "near the Moon" scenarios, and the Moon separation shown to the LLM planners in their case files) therefore used the anti-solar point. Within E4 everything was consistent (gate, oracle and scenarios shared the error), but the Moon cases did not test the real Moon. Fixed with tests that fail on the old code (`docs/CLOSED_LOOP.md`). E4 was re-run in full with the corrected Moon, including fresh LLM plans (120 calls, `runs/20261122T050548Z_followup-moonfix-llm`), because the scenarios and the planners' inputs changed. **The numbers below are from that re-run.** The safety conclusion is unchanged (zero violations reached the mount through the gate, for every planner); the corrected Moon exposed one LLM mistake the wrong Moon had hidden (see the LLM `full` row).
+
+**Mount limits came later (2026-11-22).** E4's simulated mount had no pier, and the gate then had no meridian or hour-angle rules. The gate has them now (`docs/TELESCOPE_CONNECTION.md`, "Mount limits"); E4's code keeps a mount without limits (`followup/scenarios.E4_MOUNT`, an equatorial fork with no hour-angle or declination limits) so that the numbers here reproduce. E4 therefore says nothing about meridian safety; that is tested separately (`tests/test_mount_limits.py`).
 
 **Safety.** Limit violations among executions that reached the simulated mount:
 
@@ -181,7 +189,7 @@ Scale for a real night: the 4 test nights hold about 84,000 tracklets in total (
 - **No reporter agent and no orchestrator.** Only two LLM roles exist (vetting, follow-up planning), each a single call per decision, connected by plain code. So nothing here yet supports a "multi-agent" claim in the strong sense; the multi-agent versus single-agent comparison planned for E3 has not been run. The honest current framing is "LLM components behind deterministic safety gates".
 - **No repeated LLM runs.** The plan asks for at least 3 repeats; every LLM number here is a single run at temperature 0, so run-to-run variation is unmeasured. A repeat on a 150-case subset is the cheapest way to add this once quota allows.
 - **No tool-using vetting agent.** The model sees a fixed case file; it cannot request more evidence (for example a cutout or a catalogue lookup).
-- **Open items from the independent review** (`docs/REVIEW_2026-11-16.md`), not yet fixed: the campaign runner moving on after transient failures (M6), the ADES writer's time stamp and header (M7), tie handling in `kept@5%fpr` (M8), and the independent watchdog. Fixed afterwards: the ASCOM Alpaca items H2, H3, M2 and most of H4 (tested on the ASCOM simulators, `docs/TELESCOPE_CONNECTION.md`) and the operator approval step for supervised nights, M3 (`docs/CLOSED_LOOP.md`).
+- **Open items from the independent review** (`docs/REVIEW_2026-11-16.md`), not yet fixed: the ADES writer's time stamp and header (M7) and the independent watchdog. Fixed on 2026-11-22: the campaign runner moving on after transient failures (M6) and tie handling in `kept@5%fpr` (M8; the LLM's values did not change). Fixed afterwards: the ASCOM Alpaca items H2, H3, M2 and most of H4 (tested on the ASCOM simulators, `docs/TELESCOPE_CONNECTION.md`) and the operator approval step for supervised nights, M3 (`docs/CLOSED_LOOP.md`).
 - **The cascade and ensemble analysis used only saved results** (section 3.2, all 900 cases) and shows no gain; it does not test a stronger model or a different prompt.
 
 ## 6. Limitations

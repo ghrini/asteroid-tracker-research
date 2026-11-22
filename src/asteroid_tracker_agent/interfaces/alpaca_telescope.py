@@ -63,6 +63,8 @@ from asteroid_tracker_agent.utils import astro
 SIDEREAL_RATIO = 1.00273790935  # sidereal seconds per SI second
 FRAME_NAMES = {0: "other", 1: "topocentric (JNow)", 2: "J2000", 3: "J2050", 4: "B1950"}
 SUPPORTED_FRAMES = (1, 2)
+MOUNT_TYPES = {0: "altaz", 1: "fork", 2: "german"}      # ASCOM AlignmentMode
+PIER_EAST, PIER_WEST = 0, 1                              # ASCOM SideOfPier (pointing state)
 ASCOM_ERRORS = {1024: "not implemented", 1025: "invalid value", 1026: "value not set", 1031: "not connected",
                 1032: "parked", 1033: "slaved", 1035: "invalid operation", 1036: "action not implemented"}
 CAMERA_STATES = {0: "idle", 1: "waiting", 2: "exposing", 3: "reading", 4: "downloading", 5: "error"}
@@ -193,7 +195,8 @@ class AlpacaTelescope(TelescopeInterface):
                  timeout_s: float = 10.0, poll_s: float = 1.0, max_wait_s: float = 600.0,
                  park_retries: int = 1, max_site_error_m: float = 2000.0, max_height_error_m: float = 300.0,
                  max_clock_error_s: float = 5.0, max_sidereal_error_s: float = 30.0,
-                 max_altaz_error_arcmin: float = 10.0, reslew_arcsec: float = 10.0, max_reslews: int = 1):
+                 max_altaz_error_arcmin: float = 10.0, reslew_arcsec: float = 10.0, max_reslews: int = 1,
+                 pier_west_looks_east: bool = True):
         """
         site: the observatory site the safety checks use. Required, unless `use_mount_site=True` (then the
             mount's own site is adopted at connect, which trusts the mount's configuration).
@@ -210,6 +213,9 @@ class AlpacaTelescope(TelescopeInterface):
             camera's picture (the exposure itself still runs and gives the timing); `pointing_at(jd)` is the
             mount's pointing (ICRS), interpolated between before and after the exposure. Used on the ASCOM
             simulators, whose camera returns a fixed test pattern; such pictures are labelled SIMSKY.
+        pier_west_looks_east: how the mount's SideOfPier maps to the way a German mount looks. ASCOM defines
+            pierWest as "through the pole, looking east" (northern hemisphere); check it on the first daylight
+            test (covers on) by slewing to targets east and west of the meridian and reading the status.
         """
         self.base = base_url.rstrip("/")
         self.t = f"{self.base}/api/v1/telescope/{telescope_no}"
@@ -229,6 +235,8 @@ class AlpacaTelescope(TelescopeInterface):
         self.max_clock_error_s = max_clock_error_s
         self.max_sidereal_error_s, self.max_altaz_error_arcmin = max_sidereal_error_s, max_altaz_error_arcmin
         self.reslew_arcsec, self.max_reslews = reslew_arcsec, max_reslews
+        self.pier_west_looks_east = pier_west_looks_east
+        self.mount_type: str | None = None  # from AlignmentMode at connect
         self._tid = 0
         self.ready = False                  # True only after a successful connect()
         self.frame: int | None = None       # mount EquatorialSystem
@@ -371,8 +379,11 @@ class AlpacaTelescope(TelescopeInterface):
                 problems.append(f"filter_map names not in the wheel ({', '.join(self.wheel_names)}): {', '.join(missing)}")
         filters = tuple(k for k in self.filter_map if self._wheel_slot(k) is not None) if self.filter_map else \
             tuple(n.lower() for n in self.wheel_names) if self.fw else (self.fixed_filter,)
+        self.mount_type = MOUNT_TYPES.get(self._value("alignmentmode"))
         self.capabilities = {"non_sidereal_rates": self.can["cansetrightascensionrate"] and self.can["cansetdeclinationrate"],
                              "filters": filters, "fov_deg": self.capabilities["fov_deg"]}
+        if self.mount_type:                  # the safety layer refuses limits set for another mount type
+            self.capabilities["mount_type"] = self.mount_type
         facts = {"frame": FRAME_NAMES.get(self.frame, self.frame), "mount_site": self.mount_site,
                  "site": self.site, "can": dict(self.can), "filters": filters, "problems": problems}
         if problems:
@@ -408,7 +419,18 @@ class AlpacaTelescope(TelescopeInterface):
         jd = self.now_jd()
         ra, dec_icrs = mount_to_icrs(ra_h * 15.0, dec, jd, self.frame)
         east, north = ascom_to_sky_rates(ra_rate, dec_rate, dec)
-        return TelescopeStatus(ra, dec_icrs, tracking, east, north, parked, jd)
+        return TelescopeStatus(ra, dec_icrs, tracking, east, north, parked, jd,
+                               pointing_state=None if parked else self._pointing_state())
+
+    def _pointing_state(self) -> str | None:
+        """German mounts: "east" or "west", the way the telescope looks, from SideOfPier (optional property)."""
+        if self.mount_type != "german":
+            return None
+        side = self._value("sideofpier")
+        if side not in (PIER_EAST, PIER_WEST):
+            return None
+        looks_east = (side == PIER_WEST) == self.pier_west_looks_east
+        return "east" if looks_east else "west"
 
     def get_safety_state(self) -> SafetyState:
         """Weather from the SafetyMonitor, roof from the Dome shutter (no dome = no roof), parked from the mount."""

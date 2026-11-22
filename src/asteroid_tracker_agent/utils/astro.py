@@ -64,6 +64,13 @@ def altitude_deg(ra_deg: float, dec_deg: float, jd: float, site: Site = PALOMAR,
     return float(np.degrees(np.arcsin(np.clip(sin_alt, -1.0, 1.0))))
 
 
+def hour_angle_deg(ra_deg: float, dec_deg: float, jd: float, site: Site = PALOMAR) -> float:
+    """Hour angle in degrees, -180..180 (negative: east of the meridian, rising) of a J2000 position.
+    Precessed to date first: in 2026 that moves RA by about 0.36 deg, i.e. the meridian by 1.4 minutes."""
+    ra_date, _ = precess_j2000_to_date(ra_deg, dec_deg, jd)
+    return float((gmst_deg(jd) + site.lon_deg - ra_date + 180.0) % 360.0 - 180.0)
+
+
 def sun_radec_deg(jd: float) -> tuple[float, float]:
     """Low-precision apparent solar position (Astronomical Almanac, ~0.01 deg)."""
     n = jd - 2451545.0

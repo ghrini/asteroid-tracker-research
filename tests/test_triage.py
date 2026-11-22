@@ -245,7 +245,28 @@ def test_auc_and_tpr_at_fpr():
     assert lo <= 0.3 <= hi
 
 
+
+def test_tpr_at_fpr_keeps_tied_scores_together_and_uses_the_best_allowed_threshold():
+    # 20 false links, 10 real; scores in three levels like an LLM's stated probabilities
+    y = np.array([0] * 20 + [1] * 10)
+    s = np.array([0.1] * 19 + [0.9] + [0.9] * 8 + [0.1] * 2)
+    # score >= 0.9 keeps 8 of 10 real and 1 of 20 false links (5%): allowed. The old rule set the threshold
+    # at the false link scored 0.9 and kept only scores above it: nothing at all.
+    assert metrics.tpr_at_fpr(s, y, 0.05) == 0.8
+    assert metrics.tpr_at_fpr(s, y, 0.04) == 0.0           # even one false link is too many: accept nothing
+    assert metrics.tpr_at_fpr(s, y, 1.0) == 1.0
+    # a two-valued rule whose only useful operating point lets 23% through keeps nothing at 5%
+    assert metrics.tpr_at_fpr(np.array([1.0] * 5 + [0.0] * 15 + [1.0] * 10), y, 0.05) == 0.0
+
 # ------------------------------------------------------------------ resuming and quota handling
+def test_a_slice_with_only_network_failures_for_some_cases_is_not_finished():
+    saved = [{"key": "a", "ok": True, "error_kind": None},
+             {"key": "b", "ok": False, "error_kind": "schema"},         # the model's own bad answer: measured
+             {"key": "c", "ok": False, "error_kind": "timeout"}]        # infrastructure: must be retried
+    assert vetting.unfinished_keys(saved, {"a", "b", "c", "d"}) == {"c", "d"}
+    assert vetting.unfinished_keys(saved, {"a", "b"}) == set()
+
+
 def test_finished_keys_keep_answers_and_model_failures_but_retry_infrastructure_failures():
     saved = [{"key": "a", "ok": True, "error_kind": None},
              {"key": "b", "ok": False, "error_kind": "schema"},

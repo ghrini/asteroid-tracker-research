@@ -39,7 +39,7 @@ def lst_deg(jd):
 
 
 def good_target(jd):
-    for dha in (0, 30, -30, 60, -60):
+    for dha in (30, -30, 60, -60):   # not on the meridian: a German mount could not follow
         for dec in (30.0, 10.0, 50.0):
             ra = (lst_deg(jd) + dha) % 360.0
             if astro.altitude_deg(ra, dec, jd) > 50 and astro.moon_separation_deg(ra, dec, jd) > 60:
@@ -73,7 +73,7 @@ def moved(sim):
 def test_request_planned_hours_ahead_is_not_executed_now_in_daylight():
     day = NIGHT - 7.0 / 24.0                                   # Sun about 47 deg up at Palomar
     assert astro.sun_altitude_deg(day) > 30
-    ra, dec = lst_deg(NIGHT), 70.0                             # transits tonight, above the mount limit now
+    ra, dec = (lst_deg(NIGHT) + 15.0) % 360.0, 70.0            # transits an hour after the start, above the mount limit now
     sim = SimulatedTelescope(SimConfig(start_jd=day))
     sim.set_truth(TargetTruth(ra, dec, NIGHT))
     safe = SafeTelescope(sim, CFG)
@@ -180,8 +180,12 @@ class BlockingCamera(SimulatedTelescope):
     def __init__(self, cfg=None):
         super().__init__(cfg)
         self.released = threading.Event()
+        self.exposing = threading.Event()
+        self.exposing_at = None
 
     def expose(self, duration_s, filter_name="r"):
+        self.exposing_at = time.monotonic()
+        self.exposing.set()
         self.released.wait(5.0)
         return ExposureResult(False, "exposure aborted")
 
@@ -194,10 +198,14 @@ def test_weather_turning_bad_during_a_long_exposure_aborts_at_once():
     fast = replace(CFG, monitor_poll_s=0.02)
     sim, safe, req = world(sim_cls=BlockingCamera, cfg=fast)
     assert safe.submit(req, dry_run=True).status == "dry_run_ok"
-    threading.Timer(0.15, lambda: setattr(sim.s, "weather_ok", False)).start()
-    t0 = time.monotonic()
+    def spoil():                                               # clouds come 0.1 s into the exposure
+        if sim.exposing.wait(10.0):
+            time.sleep(0.1)
+            sim.s.weather_ok = False
+
+    threading.Thread(target=spoil, daemon=True).start()
     rep = safe.submit(req, dry_run=False)
-    assert time.monotonic() - t0 < 2.0                         # did not wait for the 5 s exposure
+    assert sim.exposing_at is not None and time.monotonic() - sim.exposing_at < 2.0   # not the whole 5 s
     assert rep.status == "aborted" and "unsafe while the command was running" in rep.reason
     assert sim.s.parked and rep.exposures == []
 

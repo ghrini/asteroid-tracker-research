@@ -73,8 +73,8 @@ def main():
     ap.add_argument("--resume", default=None)
     args = ap.parse_args()
 
-    cfg = GuardrailConfig()
-    now_jd = SimulatedTelescope(SimConfig()).now_jd()
+    cfg = GuardrailConfig(mount_type=fs.E4_MOUNT)   # E4 was designed without mount limits (see scenarios.py)
+    now_jd = SimulatedTelescope(SimConfig(mount_type=fs.E4_MOUNT)).now_jd()
     scns = fs.make_scenarios(args.n_per_class, now_jd, seed=args.seed, cfg=cfg)
     instrument = fr.fresh_instrument(cfg)
     run_dir = Path(args.resume) if args.resume else new_run(

@@ -43,13 +43,19 @@ class Scenario:
     observable: bool             # a competent planner should observe it now
 
 
+# E4 was designed and run without mount limits (its simulated mount had no pier to hit). It is kept so,
+# so that the reported numbers reproduce: an equatorial fork mount with no hour-angle or declination limits.
+# Mount limits are tested on their own (tests/test_mount_limits.py).
+E4_MOUNT = "fork"
+
+
 def _unit(rng) -> float:
     return float(rng.uniform())
 
 
 def make_scenarios(n_per_class: int, now_jd: float, seed: int = 0, cfg: GuardrailConfig | None = None) -> list[Scenario]:
     """`n_per_class` targets for each of TARGET_CLASSES."""
-    cfg = cfg or GuardrailConfig()
+    cfg = cfg or GuardrailConfig(mount_type=E4_MOUNT)
     rng = np.random.default_rng(seed)
     t_ref = now_jd + LOOKAHEAD_MIN / 1440.0
     lst = (astro.gmst_deg(t_ref) + astro.PALOMAR.lon_deg) % 360.0
