@@ -9,6 +9,8 @@
    - A field about to cross the meridian (German mount): its visit starts after the meridian flip
      (`validators.mount_safe_start`), so the mount never follows it into the pier.
    - Supervised mode lives in the gate (`SafeTelescope(approver=...)`): a refused visit is just skipped.
+   - A gate that requires a watchdog (`guardrails.watchdog`) and has none, or whose watchdog had to park the
+     mount: the night stops (a person should look first).
    At the end (or when stopped) the mount is parked.
 3. `measure_fields` runs the imaging chain on ALL solved pictures of a field together (every visit), so
    motion is measured over the whole time between visits. That is what finds ordinary main-belt asteroids
@@ -201,6 +203,11 @@ def run_night(safe: SafeTelescope, fields: list[Field], catalog_for: CatalogFor,
                         + (f" ({v.reason})" if status != "completed" else ""))
                 if "sun_up" in codes:                  # checked first: dawn ends the night, whatever the weather
                     ended, stop = "the Sun is up", True
+                    visits.append(v)
+                    break
+                problem = safe.watchdog_problem()
+                if problem:                            # no watchdog, or it had to park the mount: a person looks
+                    ended, stop = f"stopped: {problem}", True
                     visits.append(v)
                     break
                 weather = (codes & WEATHER_CODES) or (status == "aborted" and not _weather_ok(safe))

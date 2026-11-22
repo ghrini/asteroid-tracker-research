@@ -113,9 +113,23 @@ def test_how_long_a_mount_left_following_the_stars_stays_safe():
     ra = ra_at_hour_angle(-10.0, JD0)
     until = tracking_safe_until(ra, DEC, JD0, CFG, "east")
     assert (until - JD0) * 1440 == pytest.approx((10.0 - 0.5) * 4.0 / 1.0027, abs=0.2)   # 38 min
-    assert tracking_safe_until(ra, DEC, JD0, CFG, "west") == float("inf")
+    no_horizon = replace(CFG, min_tracking_altitude_deg=-90.0)
+    assert tracking_safe_until(ra, DEC, JD0, no_horizon, "west") == float("inf")
     limited = replace(CFG, hour_angle_max_deg=60.0)
     assert (tracking_safe_until(ra, DEC, JD0, limited, "west") - JD0) * 24 == pytest.approx(69.5 / 15.04, abs=0.01)
+
+
+@pytest.mark.parametrize("ha, dec", [(-10.0, DEC), (30.0, -20.0), (80.0, 20.0), (-60.0, 60.0)])
+def test_a_mount_left_tracking_is_parked_before_its_target_sinks_low(ha, dec):
+    """Looking west there is no meridian to reach, but the target sets: it may be followed down to
+    `min_tracking_altitude_deg` (10 deg), checked here against the independent altitude formula."""
+    ra = ra_at_hour_angle(ha, JD0, dec)
+    until = tracking_safe_until(ra, dec, JD0, CFG, "west")
+    assert astro.altitude_deg(ra, dec, until, SITE) == pytest.approx(CFG.min_tracking_altitude_deg, abs=0.01)
+    assert astro.altitude_deg(ra, dec, until - 0.01, SITE) > CFG.min_tracking_altitude_deg
+    assert tracking_safe_until(ra, 85.0, JD0, CFG, "west") == float("inf")            # circumpolar: never sets
+    low = ra_at_hour_angle(95.0, JD0, -20.0)                                             # already below 10 deg
+    assert tracking_safe_until(low, -20.0, JD0, CFG, "west") == JD0
 
 
 # ------------------------------------------------------------------ the simulated mount and the gate

@@ -77,6 +77,7 @@ class GuardrailConfig:
     meridian_margin_deg: float = 0.5          # kept clear of the meridian and hour-angle limits (2 min of time)
     min_safe_tracking_s: float = 3600.0       # after a sequence the mount keeps tracking only if it can safely
                                               # for this long; otherwise it is parked
+    min_tracking_altitude_deg: float = 10.0   # ... and it is parked before the target it follows sinks below this
 
 
 def request_hash(req: ObservationRequest) -> str:
@@ -258,16 +259,32 @@ def check_mount(req: ObservationRequest, jd_from: float, jd_to: float, cfg: Guar
     return v
 
 
+def _sinking_hour_angle(dec_of_date_deg: float, cfg: GuardrailConfig) -> float:
+    """The hour angle (deg, west) at which a star at this declination sinks below `min_tracking_altitude_deg`:
+    inf if it never does, -inf if it never rises that high."""
+    phi, dec, h = (math.radians(v) for v in (cfg.site.lat_deg, dec_of_date_deg, cfg.min_tracking_altitude_deg))
+    num = math.sin(h) - math.sin(phi) * math.sin(dec)
+    den = math.cos(phi) * math.cos(dec)
+    if den < 1e-12:                                   # at a pole the altitude does not change
+        return math.inf if num <= 0.0 else -math.inf
+    c = num / den
+    return math.inf if c <= -1.0 else -math.inf if c >= 1.0 else math.degrees(math.acos(c))
+
+
 def tracking_safe_until(ra_deg: float, dec_deg: float, now_jd: float, cfg: GuardrailConfig,
                         state: str | None) -> float:
-    """Until when a mount left tracking the stars at (ra, dec) stays inside its hour-angle and meridian limits
-    (inf if it always does). The hour angle grows by 15 deg an hour."""
+    """Until when a mount left tracking the stars at (ra, dec) stays inside its hour-angle and meridian limits and
+    above `min_tracking_altitude_deg` (inf if it always does). The hour angle grows by 15 deg an hour."""
     if not _finite(ra_deg, dec_deg, now_jd):
         return now_jd
     ha = astro.hour_angle_deg(ra_deg, dec_deg, now_jd, cfg.site)
     limit = cfg.hour_angle_max_deg - cfg.meridian_margin_deg if cfg.hour_angle_max_deg < 180.0 else math.inf
     if cfg.mount_type == "german" and (state or expected_pointing_state(ha, cfg)) == "east":
         limit = min(limit, cfg.past_meridian_deg - cfg.meridian_margin_deg)
+    sinks = _sinking_hour_angle(astro.precess_j2000_to_date(ra_deg, dec_deg, now_jd)[1], cfg)
+    if abs(ha) >= sinks:                              # already lower than that
+        return now_jd
+    limit = min(limit, sinks)
     if not math.isfinite(limit):
         return math.inf
     return now_jd + max(limit - ha, 0.0) / SIDEREAL_DEG_PER_DAY

@@ -2,7 +2,7 @@
 
 Research project: does an LLM agent layer help **triage and report moving-object / near-Earth-asteroid candidates** better than a plain pipeline, and how reliable and safe is it? The plan is to evaluate on replayed ZTF data and a simulated telescope first; a real telescope is future work.
 
-**Status (Phase 3, in progress):** the replay data layer, a blind non-LLM baseline (candidates, within-night and two-night linking), an LLM layer with budgets and audit logs, a tracklet-vetting agent, a safety-gated telescope interface with a fault-injecting simulator, a follow-up planner, and a picture-to-measurement chain (find dots, plate-solve, find movers, write CSV/ADES) exist and are tested offline. The imaging chain has been checked on synthetic pictures and on 39 real public ZTF pictures of known asteroids, where its positions agree with NASA JPL to 0.09 arcsec on average ([docs/IMAGING_REPORT.md](docs/IMAGING_REPORT.md)). The ASCOM Alpaca telescope connection is tested against the ASCOM simulators, and the safety layer knows the mount's limits (meridian and pier side of a German mount, hour angle, declination, zenith) ([docs/TELESCOPE_CONNECTION.md](docs/TELESCOPE_CONNECTION.md)), and the whole loop (request, safety gate, telescope, plate-solved pictures, moving objects, reports) runs end to end in simulation, including a whole automatic night with an optional operator approval step and a check of which objects are already known asteroids (JPL Small-Body Identification; 10 of 10 right on the real ZTF measurements) ([docs/CLOSED_LOOP.md](docs/CLOSED_LOOP.md)). Nothing here has touched real telescope hardware, and nothing is ever submitted to the MPC. An independent review and its fixes are in [docs/REVIEW_2026-11-16.md](docs/REVIEW_2026-11-16.md). See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
+**Status (Phase 3, in progress):** the replay data layer, a blind non-LLM baseline (candidates, within-night and two-night linking), an LLM layer with budgets and audit logs, a tracklet-vetting agent, a safety-gated telescope interface with a fault-injecting simulator, a follow-up planner, and a picture-to-measurement chain (find dots, plate-solve, find movers, write CSV/ADES) exist and are tested offline. The imaging chain has been checked on synthetic pictures and on 39 real public ZTF pictures of known asteroids, where its positions agree with NASA JPL to 0.09 arcsec on average ([docs/IMAGING_REPORT.md](docs/IMAGING_REPORT.md)). The ASCOM Alpaca telescope connection is tested against the ASCOM simulators, and the safety layer knows the mount's limits (meridian and pier side of a German mount, hour angle, declination, zenith), and a separate watchdog process parks the mount if the observing program dies, hangs or lets the mount reach a limit ([docs/TELESCOPE_CONNECTION.md](docs/TELESCOPE_CONNECTION.md)), and the whole loop (request, safety gate, telescope, plate-solved pictures, moving objects, reports) runs end to end in simulation, including a whole automatic night with an optional operator approval step and a check of which objects are already known asteroids (JPL Small-Body Identification; 10 of 10 right on the real ZTF measurements) ([docs/CLOSED_LOOP.md](docs/CLOSED_LOOP.md)). Nothing here has touched real telescope hardware, and nothing is ever submitted to the MPC. An independent review and its fixes are in [docs/REVIEW_2026-11-16.md](docs/REVIEW_2026-11-16.md). See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
 
 ## Quickstart (no Docker needed)
 
@@ -105,7 +105,16 @@ Keep it on this computer only: in `~/.ascom/Alpaca/ASCOM-Alpaca-Simulator/Server
 ```bash
 python scripts/demo_alpaca_sim.py          # watch the safety-gated telescope drive the simulator (about 30 s)
 python scripts/demo_full_loop.py --backend omnisim   # the whole loop on the simulator (about 1.5 min)
-pytest --run-sim                           # also run the tests against the simulator (about 1.5 min)
+python scripts/demo_watchdog.py            # kill, hang and mislead the observing program: the watchdog parks
+pytest --run-sim                           # also run the tests against the simulator (about 2 min)
+```
+
+On a real night, start the watchdog first, in its own window, and give the observing program the same heartbeat
+file (`SafeTelescope(..., heartbeat=Heartbeat(path, require_watchdog=True))`; it refuses to move the mount
+without a watchdog):
+
+```bash
+python scripts/run_watchdog.py --url http://localhost:11111 --heartbeat runs/watchdog/heartbeat.json --safetymonitor 0
 ```
 
 `AlpacaTelescope` (in `interfaces/alpaca_telescope.py`) must `connect()` before anything moves: it checks the

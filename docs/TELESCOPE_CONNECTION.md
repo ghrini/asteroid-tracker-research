@@ -59,13 +59,13 @@ safety layer now knows the mount's limits (`GuardrailConfig`: `mount_type`, `fli
 | planning (dry run) | the whole sequence, including the slew, stays inside the limits; a German mount looking east does not pass `past_meridian_deg` (default 0: never past the meridian), with a 2-minute margin |
 | right after the slew | the pointing state the mount reports (ASCOM `SideOfPier`) must be the one expected from the flip hour angle, else abort and park (a mount whose flip setting differs from the configuration); then the whole remaining sequence is checked with the real state |
 | before every exposure | the limits for that exposure |
-| after a sequence | the mount is left following the stars only if it stays inside its limits for `min_safe_tracking_s` (1 hour); otherwise it is parked at once |
+| after a sequence | the mount is left following the stars only if it stays inside its limits, with its target above `min_tracking_altitude_deg` (10 deg), for `min_safe_tracking_s` (1 hour); otherwise it is parked at once |
 | before any wait | `idle_until` and the wait for a later start time park the mount first if it would reach a limit before then |
 | connect | `AlignmentMode` gives the mount type; limits configured for another type are refused |
 
 The night runner starts a visit after the meridian flip when the field would otherwise cross the meridian
 during the visit (`mount_safe_start`). The simulated mount now has a pier: followed more than 8 deg past the
-meridian looking east, it records a collision. Tested in `tests/test_mount_limits.py` (17 tests: without the
+meridian looking east, it records a collision. Tested in `tests/test_mount_limits.py` (21 tests: without the
 gate the simulated mount hits its pier after an hour left tracking; with it, never), `tests/test_night.py`,
 and on the ASCOM simulators (`pytest --run-sim`): they report a German mount, and SideOfPier read after
 slews 80 minutes east and west of the meridian gives "looking east" and "looking west" as expected, so the
@@ -77,12 +77,85 @@ from its settings (many mounts allow 5 to 15 minutes past the meridian), and che
 (`AlpacaTelescope(pier_west_looks_east=...)`). The mount's own firmware limits must be set as well: they are
 the last line if this program stops.
 
+## Watchdog (added 2026-11-22)
+
+The safety gate works only while the observing program runs. If the program crashes, hangs or is killed while
+the mount is unparked, nothing parks it, and a German mount then follows the stars into its pier. The watchdog
+is a separate process with its own connection to the mount (`guardrails/watchdog.py`,
+`scripts/run_watchdog.py`).
+
+- The program writes a heartbeat file: what it is doing and when it will check in next.
+  `SafeTelescope(heartbeat=Heartbeat(path, require_watchdog=True))` does this every second while a command runs,
+  before every wait (promising to be back when the wait ends), and after every request (`between_requests_s`,
+  15 minutes by default, to plan the next one).
+- The watchdog reads that file and the mount every 2 seconds. It parks the mount when the mount is **not parked**
+  and:
+
+| what | when |
+|---|---|
+| the program's process is gone while its heartbeat says "running" (crash, killed) | at the next check |
+| the program missed its promised check-in (hung, or stuck somewhere slow) | 15 s after the promised time |
+| no program has checked in at all, or the program ended and left the mount unparked | after 120 s / 15 s |
+| the mount is past a limit while tracking: a German mount looking east past the meridian (heading for the pier), hour angle outside the range, lower than 5 deg, or the Sun above 0 deg | seen on 2 checks in a row, not while slewing |
+| the safety monitor has said "unsafe" for 120 s (the program does not watch the weather while it sleeps between requests) | after 120 s |
+
+- The limits are read from the mount itself (its own sidereal time, RA, SideOfPier, Altitude), not from the
+  program's sums, and the watchdog has its own copy of the limit settings. It acts only at the limits themselves;
+  the program keeps clear of them (2 minutes from the meridian, its target 10 deg above the horizon, the Sun below
+  -12 deg), so a correct program never trips it.
+- Acting means: stop any slew, tracking off, park, and confirm AtPark (retried; a park that is not confirmed is
+  reported as an ALARM and tried again every minute). The watchdog then stays **tripped** until it is restarted:
+  something went wrong and a person should look first. It never unparks, slews or disconnects anything.
+- Interlock: the program refuses to move the mount unless the watchdog reports in (status file younger than 30 s),
+  watches this program's heartbeat file, can read the mount, and has not tripped. This is checked at every
+  validation and before every exposure, so the program never runs unwatched, and a night stops once the watchdog
+  has acted.
+- A parked mount needs nothing: a slow program or a long weather wait with the mount parked never trips it.
+- The gate now also parks a mount left following the stars before its target sinks below 10 deg
+  (`min_tracking_altitude_deg`); before, a target west of the meridian could be followed down to the horizon.
+
+Run it before the observing program, in its own window, with the mount's real limits:
+
+    python scripts/run_watchdog.py --url http://localhost:11111 --heartbeat runs/watchdog/heartbeat.json --safetymonitor 0 --past-meridian-min 0
+
+Use the same heartbeat path (an absolute path, or the same working folder) in the program. `--on-trip "command"`
+runs a command once when it parks the mount (for an alert to a phone). Exit code 2 means it had to park.
+
+Tested in `tests/test_watchdog.py` (38 tests): every rule with a fake mount and clock; the gate's heartbeat and
+interlock; a frozen program that left the simulated German mount tracking 38 minutes before the meridian (without
+the watchdog it hits its pier about 70 minutes later; with it, the mount is parked 16 minutes after the program's
+last check-in); a program that keeps checking in while the mount reaches the meridian (parked by the watchdog's
+own limit check); a whole simulated night with the watchdog checking before every heartbeat (no false alarm); and
+real processes: a killed and a hung program, and the real `run_watchdog.py` against a small fake Alpaca mount over
+HTTP (killed program noticed and the mount parked within the test's 5-second limit).
+
+Checked on the ASCOM simulators with real processes (`scripts/demo_watchdog.py`; run
+`runs/watchdog_demo/20261122T182716`). Times to park include the simulator's park slew of about 11 s:
+
+| case | result |
+|---|---|
+| no watchdog running | the program refused the request; the mount stayed parked |
+| program killed during exposure 3, mount tracking | the watchdog acted 0.8 s after the kill; parked (AtPark) 11.5 s after it |
+| program hung after a request, mount left tracking (it had promised to check in within 20 s) | acted 25 s after its last check-in; parked at 36 s |
+| a program that keeps checking in while the mount it left tracking reaches the meridian looking east (gate bypassed on purpose) | the watchdog's own limit check parked it when the mount reached the limit (50 s after the slew) |
+
+A fault of the simulator, found here: it cannot park a mount that has followed the stars past the meridian while
+looking east. Its park stops below the horizon and reports "slewing" for ever (reproduced without the watchdog,
+with a plain Park, and after AbortSlew; from before the meridian it parks normally in about 11 s). The last case
+therefore runs with the watchdog's limit half a minute before the meridian. On real hardware set the watchdog's
+limit at or before the mount's own limit, and on the first daylight test (covers on) check that the mount parks
+from there. `pytest --run-sim` includes the crash case.
+
+Not covered: the watchdog runs on the same computer as the program and reaches the mount through the same
+Alpaca server. If the computer, its power or that server dies, it cannot help. The mount's firmware limits, and
+a roof controller that parks the mount before closing (on a lost heartbeat or bad weather), remain the last line.
+
 ## Still open before real hardware
 
 - The sign of the RA rate offset checked on the sky (bright star or known asteroid); simulators cannot show it.
 - A slew-path check (most mounts choose their own path); the mount's firmware limits must be set.
-- An independent watchdog (review C2): a safety monitor or roof controller that parks and closes when this
-  program, the computer or the network dies.
+- Hardware-level protection beyond the software watchdog (review C2): the mount's firmware limits, and a roof
+  controller that parks and closes when the computer, its power or the network dies.
 - A plate solver for the pictures (they carry only the mount's pointing, so `solved=False` and the safety layer
   stops a sequence after repeated unsolved frames).
 - Real site, camera and filter settings (road step 3), and a camera whose start times have sub-second precision

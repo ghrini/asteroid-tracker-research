@@ -227,3 +227,25 @@ def test_the_closed_loop_runs_on_the_simulator_and_finds_the_planted_asteroids(s
     assert r.cross_arcsec.abs().max() < 0.5, r
     assert -0.3 < timing_offset_s(r) < 1.3, r
     assert safe.end_session().park_verified
+
+
+def test_the_watchdog_parks_the_simulated_mount_when_the_observing_program_is_killed(site, tmp_path):
+    """Separate processes, as on a real night: the watchdog (scripts/run_watchdog.py) and an observing program
+    that is killed in the middle of a sequence. Without a watchdog the program refuses to move the mount."""
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "demo_watchdog.py"
+    res = subprocess.run([sys.executable, str(script), "--url", URL, "--cases", "refuse", "crash",
+                          "--out-dir", str(tmp_path)], check=False, capture_output=True, text=True,
+                         timeout=600)
+    summary = json.loads(next(tmp_path.glob("*/summary.json")).read_text())
+    assert res.returncode == 0, (res.stdout[-3000:], res.stderr[-3000:])
+    assert summary["refuse"]["status"] == "rejected" and "no watchdog is running" in summary["refuse"]["reason"]
+    assert summary["refuse"]["mount_still_parked"]
+    crash = summary["crash"]
+    assert crash["mount_tracking_when_killed"] and crash["parked"] and crash["park_confirmed"]
+    assert "has stopped without parking the mount" in crash["watchdog_reason"]
+    assert crash["seconds_to_park"] < 20.0 and summary["mount_parked_at_the_end"]

@@ -167,7 +167,8 @@ astropy's geocentric position). Effect on E4: see `docs/PHASE3_AGENTS_REPORT.md`
   arcmin off; reference stars from Gaia for real fields (`imaging/catalog.py`) instead of the scene's.
 - Tracking at a target's rate (follow-up of fast objects) makes the stars trail; the renderer draws that, but
   the imaging chain expects round stars, so the loop uses sidereal tracking for now.
-- Everything listed in `docs/TELESCOPE_CONNECTION.md` (RA-rate sign on the sky, slew path, watchdog).
+- Everything listed in `docs/TELESCOPE_CONNECTION.md` (RA-rate sign on the sky, slew path, firmware limits and
+  a roof controller behind the software watchdog).
 
 ## Reproduce
 

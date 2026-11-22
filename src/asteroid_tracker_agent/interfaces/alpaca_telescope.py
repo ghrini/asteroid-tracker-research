@@ -38,8 +38,8 @@ Commands
 
 Units: RA in hours, Dec in degrees. ASCOM RightAscensionRate is an offset from sidereal in RA seconds per
 sidereal second; DeclinationRate is arcsec per SI second. Our interface uses on-sky arcsec per SI second.
-Still open before real hardware (docs/REVIEW_2026-11-16.md): the sign of the RA rate offset checked on the
-sky, pier-side / meridian / hour-angle limits, an independent watchdog, and a plate solver.
+Mount limits and the watchdog live in the safety layer (`guardrails/`). Still open before real hardware
+(docs/TELESCOPE_CONNECTION.md): the sign of the RA rate offset checked on the sky, and a blind plate solver.
 """
 from __future__ import annotations
 

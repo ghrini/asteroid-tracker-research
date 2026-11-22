@@ -27,13 +27,18 @@ Rules
 12. A mount left following the stars after a sequence is parked at once if it would reach a limit within
     `min_safe_tracking_s`; and before any wait (`idle_until`, the wait for a start time) that would carry it
     past a limit.
+13. Watchdog (`guardrails.watchdog`): with a `heartbeat`, the gate tells a separate watchdog process that
+    it is alive and when it will check in next (every second while a command runs, before every wait, after
+    every request). With `Heartbeat(require_watchdog=True)` nothing moves unless the watchdog reports in,
+    watches this heartbeat and has not tripped: checked at every validation and before every exposure.
 
-Not covered here, and required before real hardware: an independent watchdog (mount firmware
-limits, safety monitor, roof controller) that parks the mount and closes the roof if this process,
-the computer or the network dies. See docs/REVIEW_2026-11-16.md.
+Not covered here: the watchdog runs on the same computer. The mount's firmware limits, the safety monitor and
+a roof controller that parks the mount before closing remain the last line if the computer or the network
+dies. See docs/REVIEW_2026-11-16.md and docs/TELESCOPE_CONNECTION.md.
 """
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from collections.abc import Callable
@@ -54,6 +59,7 @@ from asteroid_tracker_agent.guardrails.validators import (
     tracking_safe_until,
     validate_request,
 )
+from asteroid_tracker_agent.guardrails.watchdog import Heartbeat
 from asteroid_tracker_agent.interfaces.telescope import (
     CommandResult,
     ExposureResult,
@@ -63,7 +69,8 @@ from asteroid_tracker_agent.interfaces.telescope import (
 from asteroid_tracker_agent.utils import astro
 from asteroid_tracker_agent.utils.geometry import angular_sep_arcsec
 
-SAFETY_CODES = {"weather_unsafe", "roof_closed", "safety_unreadable", "safety_stale", "backend_error"}
+SAFETY_CODES = {"weather_unsafe", "roof_closed", "safety_unreadable", "safety_stale", "backend_error",
+                "watchdog_not_ready"}
 
 
 @dataclass
@@ -85,9 +92,12 @@ class ExecutionReport:
 class SafeTelescope:
     def __init__(self, telescope: TelescopeInterface, config: GuardrailConfig | None = None,
                  audit: Callable[[dict], None] | None = None,
-                 approver: Callable[[ObservationRequest, str], bool] | None = None):
+                 approver: Callable[[ObservationRequest, str], bool] | None = None,
+                 heartbeat: Heartbeat | None = None):
         """approver: supervised mode. Called as approver(request, summary_text) before every execution;
-        anything but True (including an exception) refuses the request."""
+        anything but True (including an exception) refuses the request.
+        heartbeat: tells a watchdog process this program is alive (and, if it requires one, refuses to move
+        the mount unless the watchdog reports in); see `guardrails.watchdog`."""
         self._tel = telescope                       # private: agents get no handle to it
         self.cfg = config or GuardrailConfig()
         self._audit = audit or (lambda event: None)
@@ -96,6 +106,7 @@ class SafeTelescope:
         self._seen_ids: set[str] = set()
         self._executed = 0
         self._safe_until: float | None = None    # a mount left tracking reaches a limit at this time
+        self._hb = heartbeat
 
     # ------------------------------------------------------------------ read-only helpers
     def now_jd(self) -> float:
@@ -125,6 +136,28 @@ class SafeTelescope:
     def validate(self, req: ObservationRequest) -> list[Violation]:
         return self._validate(req, self._seen_ids)
 
+    def watchdog_problem(self) -> str | None:
+        """Why the mount may not move for lack of a watchdog (None: fine, or none required)."""
+        if self._hb is None:
+            return None
+        try:
+            return self._hb.watchdog_problem()
+        except Exception as exc:                        # fail closed
+            return f"the watchdog status could not be checked: {type(exc).__name__}: {exc}"
+
+    def _watchdog_violations(self) -> list[Violation]:
+        problem = self.watchdog_problem()
+        return [Violation("watchdog_not_ready", problem)] if problem else []
+
+    def _beat(self, activity: str, within_s: float | None = None) -> None:
+        if self._hb is not None:
+            with contextlib.suppress(Exception):        # a heartbeat that fails goes stale: the watchdog parks
+                self._hb.beat(activity, within_s)
+
+    def _beat_between_requests(self, activity: str) -> None:
+        if self._hb is not None:
+            self._beat(activity, self._hb.between_requests_s)
+
     def _validate(self, req: ObservationRequest, seen_ids: set) -> list[Violation]:
         tel = self._tel
         v = validate_request(req, tel.now_jd(), self.cfg, tel.get_status(), tel.get_safety_state(),
@@ -133,11 +166,19 @@ class SafeTelescope:
         if mount and mount != self.cfg.mount_type:
             v.append(Violation("mount_type_mismatch", f"the mount reports itself as {mount!r} but the limits are "
                                                       f"set for {self.cfg.mount_type!r}: configure mount_type first"))
+        v += self._watchdog_violations()
         return v
 
     # ------------------------------------------------------------------ the gate
     def submit(self, req: ObservationRequest, dry_run: bool = True) -> ExecutionReport:
         """Dry run (default) or execute. Execution needs an earlier dry run of the same request."""
+        try:
+            return self._submit(req, dry_run)
+        finally:
+            self._beat_between_requests(f"between requests (last: {req.request_id}, "
+                                        f"{'dry run' if dry_run else 'executed'})")
+
+    def _submit(self, req: ObservationRequest, dry_run: bool) -> ExecutionReport:
         h = request_hash(req)
         violations = self._checked(lambda: self.validate(req))
         self._audit({"event": "validate", "request_id": req.request_id, "hash": h,
@@ -183,6 +224,7 @@ class SafeTelescope:
         """Abort and park. Never gated."""
         rep = ExecutionReport("emergency_stop", "aborted", reason="emergency stop")
         self._abort_and_park(rep, "emergency stop requested")
+        self._beat_between_requests("emergency stop done")
         return rep
 
     def end_session(self, reason: str = "end of session") -> ExecutionReport:
@@ -195,6 +237,7 @@ class SafeTelescope:
         rep.steps.append(f"park: {'ok' if p.ok else 'FAILED'} ({p.message})")
         self._audit({"event": "end_session", "reason": reason, "park_confirmed": rep.park_confirmed,
                      "park_verified": rep.park_verified})
+        self._beat_between_requests(f"parked ({reason})")
         return rep
 
     def idle_until(self, jd: float) -> CommandResult:
@@ -202,8 +245,15 @@ class SafeTelescope:
         Never gated. The mount stays as it is (park first with `end_session` if it should not stay unparked),
         unless it would follow the stars past one of its limits before `jd`: then it is parked first."""
         self._park_if_limit_before(jd, "before waiting")
+        if self._hb is not None:                        # promise to be back when the wait ends
+            try:
+                wait_s = max((jd - self._tel.now_jd()) * 86400.0, 0.0)
+            except Exception:
+                wait_s = 0.0
+            self._beat(f"waiting {wait_s:.0f} s", wait_s + self._hb.timeout_s)
         res = self._safe(lambda: self._tel.wait_until(jd))
         self._audit({"event": "idle", "until_jd": jd, "ok": res.ok})
+        self._beat_between_requests("waited")
         return res
 
     def request_summary(self, req: ObservationRequest) -> str:
@@ -275,7 +325,7 @@ class SafeTelescope:
         return report
 
     # ------------------------------------------------------------------ monitored commands
-    def _monitored(self, fn, max_s: float):
+    def _monitored(self, fn, max_s: float, label: str = "command"):
         """Run one backend command while polling the safety state. Returns (result, problem).
 
         If the state turns unsafe, cannot be read, or the command runs past `max_s`, the mount is
@@ -291,11 +341,13 @@ class SafeTelescope:
 
         worker = threading.Thread(target=run, daemon=True)
         t0 = time.monotonic()
+        self._beat(label)
         worker.start()
         while True:
             worker.join(self.cfg.monitor_poll_s)
             if not worker.is_alive():
                 break
+            self._beat(label)                           # the main thread is alive and watching this command
             bad = self._checked(lambda: check_safety_state(self._tel.get_safety_state(), self._tel.now_jd(),
                                                            self.cfg.max_safety_age_s))
             problem = ("unsafe while the command was running: " + "; ".join(v.message for v in bad)) if bad else \
@@ -312,12 +364,12 @@ class SafeTelescope:
 
     def _command(self, report: ExecutionReport, label: str, fn, max_s: float):
         """Monitored command, retrying only transient timeouts. Returns (result, problem)."""
-        res, problem = self._monitored(fn, max_s)
+        res, problem = self._monitored(fn, max_s, label)
         tries = 0
         while problem is None and not res.ok and res.message.startswith("timeout") and tries < self.cfg.max_retries:
             tries += 1
             report.steps.append(f"{label}: timeout, retry {tries}/{self.cfg.max_retries}")
-            res, problem = self._monitored(fn, max_s)
+            res, problem = self._monitored(fn, max_s, label)
         if problem:
             report.steps.append(f"{label}: INTERRUPTED ({problem})")
         else:
@@ -406,6 +458,7 @@ class SafeTelescope:
             bad = self._checked(lambda: check_safety_state(tel.get_safety_state(), tel.now_jd(), cfg.max_safety_age_s))
             bad += check_sky_window(req, now, now + e.duration_s / 86400.0, cfg, f"exposure {i}")
             bad += check_mount(req, now, now + (e.duration_s + 5.0) / 86400.0, cfg, state, f"exposure {i}")
+            bad += self._watchdog_violations()
             if bad:
                 return self._abort_and_park(rep, f"before exposure {i}: " + "; ".join(v.message for v in bad))
             ex, problem = self._command(rep, f"exposure {i} ({e.duration_s:.0f} s, {e.filter_name})",
