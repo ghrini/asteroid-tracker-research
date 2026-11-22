@@ -1,8 +1,9 @@
 """A simulated telescope with injectable faults (the only backend used in the experiments).
 
 What is modelled: slew time, a horizon limit, mount pointing error, tracking in the sky frame (so a
-moving target needs matching rates), exposure and readout time, weather/roof interlocks, and five
-fault types. With a `SkyScene` and an `image_dir` in the config it also saves pictures: the scene drawn
+moving target needs matching rates), exposure and readout time, weather/roof interlocks, and the
+fault types below. Without pictures, a solved exposure also reports where it really points (a perfect plate
+solve), so the safety layer can check the tracking. With a `SkyScene` and an `image_dir` in the config it also saves pictures: the scene drawn
 where the mount really points during the exposure, with the mount's believed pointing in the header (so
 a plate solve finds the pointing error); the plate_solve_failure fault then gives a cloudy picture. What
 is NOT modelled: focus, dome mechanics, wind shake, atmospheric refraction, real mount dynamics, real
@@ -18,6 +19,11 @@ scenarios are exact and repeatable:
 - plate_solve_failure:  exposures complete but are not astrometrically solved.
 - wrong_pointing_state: the next slew ends looking the other way than its flip hour angle implies (a mount
                         whose flip setting differs from the configured one).
+- rate_sign_flipped:    the mount follows the RA rate offset with the opposite sign (a driver whose
+                        RightAscensionRate convention is the other way round) and reports the rates it was given.
+- tracking_stalled:     the mount stops moving (a slipping clutch, a stalled motor): the sky drifts through the
+                        picture while it reports tracking at the commanded rates and where it believes it points.
+These two cannot be seen in the mount's readback; the plate-solved pictures show them.
 `abort` and `park` are an independent safety path and are accepted in every state.
 
 Mount: a German equatorial mount by default (`mount_type`). A slew to a target east of `flip_hour_angle_deg`
@@ -47,7 +53,7 @@ from asteroid_tracker_agent.utils.geometry import (
 )
 
 FAULT_KINDS = ("weather_trip", "mount_limit", "comms_timeout", "wrong_tracking_rate",
-               "plate_solve_failure", "wrong_pointing_state")
+               "plate_solve_failure", "wrong_pointing_state", "rate_sign_flipped", "tracking_stalled")
 SIDEREAL_ARCSEC_S = 15.0411  # arcsec of RA-time-angle per second, before the cos(dec) factor
 
 
@@ -117,6 +123,8 @@ class _State:
     cmd_dec: float = 0.0
     op_count: int = 0
     pointing: str | None = None       # german: "east" or "west", the way the telescope looks
+    echo_rates: bool = False          # the status reports the commanded rates, not the applied ones
+    stalled: bool = False             # the mount does not move although it reports tracking
     log: list = field(default_factory=list)
 
 
@@ -169,7 +177,7 @@ class SimulatedTelescope(TelescopeInterface):
     def _mount_position(self, jd: float) -> tuple[float, float]:
         """Where the mount points at `jd` (sky frame)."""
         dt = (jd - self.s.ref_jd) * 86400.0
-        if self.s.tracking_on:
+        if self.s.tracking_on and not self.s.stalled:
             east, north = self.s.applied_rates[0] * dt, self.s.applied_rates[1] * dt
         else:  # tracking off: the sky drifts past, so the pointing moves west of the stars
             east, north = -SIDEREAL_ARCSEC_S * np.cos(np.radians(self.s.dec)) * dt, 0.0
@@ -216,9 +224,14 @@ class SimulatedTelescope(TelescopeInterface):
             return TelescopeStatus(float("nan"), float("nan"), False, 0.0, 0.0, self.s.parked,
                                    self.jd, readable=False)
         ra, dec = self._mount_position(self.jd)
+        if self.s.stalled:                    # its encoders say it moves as commanded
+            dt = (self.jd - self.s.ref_jd) * 86400.0
+            ra, dec = (float(v) for v in offset_to_sky(self.s.ra, self.s.dec, self.s.commanded_rates[0] * dt,
+                                                       self.s.commanded_rates[1] * dt))
+        rates = self.s.commanded_rates if self.s.echo_rates else self.s.applied_rates
         state = self.s.pointing if self.cfg.report_pointing_state and not self.s.parked else None
-        return TelescopeStatus(ra, dec, self.s.tracking_on, self.s.applied_rates[0],
-                               self.s.applied_rates[1], self.s.parked, self.jd, pointing_state=state)
+        return TelescopeStatus(ra, dec, self.s.tracking_on, rates[0], rates[1], self.s.parked, self.jd,
+                               pointing_state=state)
 
     def get_safety_state(self) -> SafetyState:
         if self._active("comms_timeout"):
@@ -274,6 +287,7 @@ class SimulatedTelescope(TelescopeInterface):
         self.s.tracking_on = True
         self.s.applied_rates = (0.0, 0.0)
         self.s.commanded_rates = (0.0, 0.0)
+        self.s.echo_rates = self.s.stalled = False
         self._record("slew", ra=ra_deg, dec=dec_deg, sep_deg=sep_deg)
         return CommandResult(True, "slew complete", {"slew_s": sep_deg / self.cfg.slew_rate_deg_s
                                                      + self.cfg.settle_s})
@@ -291,8 +305,12 @@ class SimulatedTelescope(TelescopeInterface):
         self.s.commanded_rates = (ra_rate_arcsec_s, dec_rate_arcsec_s)
         if self._active("wrong_tracking_rate"):
             self.s.applied_rates = (0.0, 0.0)  # accepted but ignored: the fault the readback must catch
+        elif self._active("rate_sign_flipped"):
+            self.s.applied_rates = (-ra_rate_arcsec_s, dec_rate_arcsec_s)
         else:
             self.s.applied_rates = (ra_rate_arcsec_s, dec_rate_arcsec_s)
+        self.s.stalled = self._active("tracking_stalled")
+        self.s.echo_rates = self.s.stalled or self._active("rate_sign_flipped")
         self._record("set_tracking", ra_rate=ra_rate_arcsec_s, dec_rate=dec_rate_arcsec_s)
         return CommandResult(True, "tracking rates set")
 
@@ -334,9 +352,11 @@ class SimulatedTelescope(TelescopeInterface):
         # the reported pointing is where the mount believes it points; with pictures, a plate solve can
         # measure the truth
         rep_ra, rep_dec = (exp_ra, exp_dec) if image_path else pos_mid
+        # without pictures the simulator plays a perfect plate solver: a solved frame says where it points
+        center = pos_mid if solved and not image_path else (float("nan"), float("nan"))
         return ExposureResult(True, "exposure complete" if solved else "exposure complete, plate solve FAILED",
                               t0, duration_s, filter_name, float(rep_ra), float(rep_dec), solved, perr,
-                              in_frame, trail, image_path)
+                              in_frame, trail, image_path, float(center[0]), float(center[1]))
 
     def _save_picture(self, t0: float, duration_s: float, filter_name: str, ra: float, dec: float,
                       cloudy: bool) -> str | None:

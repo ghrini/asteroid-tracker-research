@@ -142,13 +142,23 @@ star 1.2 mag brighter is measured in all 5 pictures within 0.07"; double stars d
   detection, so very faint objects need sequences of 5 or more pictures.
 - **Gaussian star model** for star subtraction. An empirical star shape measured from each picture would
   subtract real stars better.
-- **Needs a starting pointing** within about 2 arcmin (ZTF headers have an accurate one). A camera that
-  records none needs a blind plate solver first (ASTAP or astrometry.net, free).
+- **Needs a starting pointing** within about 2 arcmin (ZTF headers have an accurate one). Further off, or
+  with none, the blind solver finds it first. ASTAP (blind solver, added 2026-11-22): when a picture does not solve from the mount's pointing,
+  `PlateSolvingTelescope(blind=...)` asks ASTAP where it points (`imaging/blind.py`), then fits it against the
+  reference catalogue from there as always; the mount's pointing error is still measured against the header.
+  On a C8-sized picture of a real star field (Gaia DR3 positions, drawn by the renderer; 1100x1100 px at
+  1.2"/px, 0.37 deg) with the mount 10 and 45 arcmin off: ASTAP found the centre to 0.1" in 0.7 and 1.9 s,
+  and the measured pointing error matched the truth (600.0" and 2700.0"; `scripts/demo_blind_solve.py`,
+  `tests/test_blind_solve.py`). The pictures were simulated: real optics, seeing and the camera are still to
+  come. ASTAP: command-line build 2026.11.01 (MPL 2.0) and its D50 star database (907 MB), installed in
+  %LOCALAPPDATA%/Programs/ASTAP (`ASTAP_CLI`, `ASTAP_DB` to put them elsewhere).
 - **Magnitudes are on the Gaia G scale** whatever filter was used (no colour terms); the ADES `band` value for
   such magnitudes must be checked with the MPC.
 - **Timing**: shutter times are used when recorded; another camera's time convention must be checked (some
   write the end or the middle of the exposure). The MPC needs about 1 s or better.
-- **ADES details** (station code, catalogue codes) must be checked against the MPC's validator before any use.
+- **ADES**: the reports pass the official IAU validator for submissions since 2026-11-22 (`tests/test_ades_official.py`;
+  a telescope block was missing before). Still to settle with the MPC: the station code (`XXX` until one is
+  assigned), the `band` value for Gaia G magnitudes, and a first file through the MPC's test endpoint.
 
 ## Next
 

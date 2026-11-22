@@ -93,6 +93,12 @@ class ExposureResult:
     target_in_frame: bool | None = None   # None when the simulator was not given the target's truth
     trail_arcsec: float | None = None     # relative target motion during the exposure
     image_path: str | None = None         # the saved picture (FITS), when the backend downloads one
+    center_ra_deg: float = float("nan")   # where the picture really points (mid-exposure), measured by a plate
+    center_dec_deg: float = float("nan")  # solve; NaN when not measured. Used to check the mount's tracking
+
+    @property
+    def jd_mid(self) -> float:
+        return self.jd_start + self.duration_s / 2.0 / 86400.0
 
 
 class TelescopeInterface(ABC):

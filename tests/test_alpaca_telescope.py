@@ -194,7 +194,7 @@ def imagebytes(img_yx, element=8, dtype="<u2"):
 def make(connect=True, **kw):
     opts = {k: kw.pop(k) for k in ("filterwheel_no", "filter_map", "fixed_filter", "safetymonitor_no", "dome_no",
                                    "image_dir", "pixel_scale_arcsec", "site", "use_mount_site",
-                                   "pier_west_looks_east") if k in kw}
+                                   "pier_west_looks_east", "ra_rate_sign") if k in kw}
     opts.setdefault("site", SITE)
     fake = FakeAlpaca(**kw)
     tel = AlpacaTelescope(session=fake, poll_s=0.0, max_wait_s=2.0, **opts)
@@ -375,6 +375,20 @@ def test_rates_need_the_capability_and_read_back_in_sky_units():
     tel, _ = make(can={"cansetrightascensionrate": False})
     assert "cannot set rate offsets" in tel.set_tracking_rates(0.01, 0.0).message
     assert tel.set_tracking_rates(0.0, 0.0).ok                                            # sidereal needs no offsets
+
+
+def test_a_mount_with_the_opposite_ra_rate_convention_can_be_configured():
+    """ra_rate_sign=-1 sends the RA offset with the other sign and reads it back the same way, so the readback
+    still matches; whether the mount really moves the right way only the plate-solved pictures can tell."""
+    tel, fake = make(values={("telescope", "declination"): 60.0}, ra_rate_sign=-1)
+    assert tel.unpark().ok and tel.set_tracking_rates(1.0, -0.25).ok
+    assert float(puts(fake, "rightascensionrate")[0]["RightAscensionRate"]) == \
+        pytest.approx(-sky_rates_to_ascom(1.0, -0.25, 60.0)[0], rel=1e-6)
+    assert float(puts(fake, "declinationrate")[0]["DeclinationRate"]) == pytest.approx(-0.25)
+    st = tel.get_status()
+    assert (st.tracking_ra_rate_arcsec_s, st.tracking_dec_rate_arcsec_s) == pytest.approx((1.0, -0.25), rel=1e-6)
+    with pytest.raises(ValueError):
+        AlpacaTelescope(ra_rate_sign=0)
 
 
 # ------------------------------------------------------------------ error labels (only network trouble is "timeout")

@@ -157,18 +157,36 @@ the field chooser kept avoiding opposition on a night when the real Moon had set
 position), with tests that fail on the old code (the Moon must gain about 12 deg a day on the Sun and match
 astropy's geocentric position). Effect on E4: see `docs/PHASE3_AGENTS_REPORT.md`.
 
+## Reports (ADES)
+
+`report.psv` is the MPC's ADES format (pipe-separated), TEST ONLY: station `XXX`, names "TEST ONLY", never sent
+anywhere. It carries the telescope block the MPC requires (`ades.Telescope`: design, aperture, detector; the
+simulated runs say "simulated", `NightConfig(telescope=ades.celestron_c8(...))` for the owner's C8). The files
+from a simulated night and from the real ZTF pictures pass the official IAU validator for submissions. To run it
+yourself, install the IAU tools in their own environment (not the project's):
+
+```bash
+python -m venv %LOCALAPPDATA%/Programs/IAU-ADES/venv
+set SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0
+%LOCALAPPDATA%/Programs/IAU-ADES/venv/Scripts/python -m pip install <unzipped ADES-Master folder>
+%LOCALAPPDATA%/Programs/IAU-ADES/venv/Scripts/python -m ades.psvtoxml report.psv report.xml
+%LOCALAPPDATA%/Programs/IAU-ADES/venv/Scripts/python -m ades.valsubmit report.xml        # "submit is OK"
+```
+
+`tests/test_ades_official.py` runs these when the tools are installed there (or `ADES_PYTHON` points to them).
+
 ## Still open
 
 - The pictures on the ASCOM path are simulated; a real camera (and its timing) is the next real test.
 - The known-object check uses the measured positions as they are; it does not fit an orbit, so for a
   near-Earth object observed over hours the straight-line prediction from one epoch can be a few arcsec off
   (inside the 10" match radius for one or two visits). Comets are not searched (asteroids only).
-- A blind plate solver (ASTAP or astrometry.net) for pictures whose header pointing is more than about 2
-  arcmin off; reference stars from Gaia for real fields (`imaging/catalog.py`) instead of the scene's.
+- Reference stars from Gaia for real fields (`imaging/catalog.py`) instead of the scene's, wired into the loop
+  (the blind solver, ASTAP, is in place for pointings more than about 2 arcmin off: `docs/IMAGING_REPORT.md`).
 - Tracking at a target's rate (follow-up of fast objects) makes the stars trail; the renderer draws that, but
   the imaging chain expects round stars, so the loop uses sidereal tracking for now.
-- Everything listed in `docs/TELESCOPE_CONNECTION.md` (RA-rate sign on the sky, slew path, firmware limits and
-  a roof controller behind the software watchdog).
+- Everything listed in `docs/TELESCOPE_CONNECTION.md` (the real mount's RA-rate sign, which the pictures now
+  check, slew path, firmware limits and a roof controller behind the software watchdog).
 
 ## Reproduce
 

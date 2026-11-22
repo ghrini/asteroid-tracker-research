@@ -150,15 +150,44 @@ Not covered: the watchdog runs on the same computer as the program and reaches t
 Alpaca server. If the computer, its power or that server dies, it cannot help. The mount's firmware limits, and
 a roof controller that parks the mount before closing (on a lost heartbeat or bad weather), remain the last line.
 
+## Tracking checked from the pictures (added 2026-11-22)
+
+A mount echoes the rates it was given, so its readback cannot show whether it really moves that way: a driver
+whose RA-rate convention is the other way round, a slipping clutch or a stalled motor all pass the readback
+check. The plate-solved pictures show it. From the second solved picture of a sequence on, the safety layer
+compares how far the picture centre has moved since the first picture with what the commanded rates predict
+(`validators.check_tracking`; a constant pointing error cancels). More than 10 arcsec plus 20% of the commanded
+motion apart stops the sequence and parks the mount, and the message says what the pictures look like: "as if
+the RA rate had the opposite sign", "the sky drifts through the pictures at the sidereal rate" (not tracking),
+or the measured rates. A night stops on it, since every later visit would fail the same way. A completed
+sequence reports "tracking confirmed from N plate-solved pictures".
+
+- The 10 arcsec leave room for a cheap mount's periodic error. A reversed sign therefore shows once the
+  commanded motion over the sequence passes about 6 arcsec (0.05"/s over five 30 s pictures); a slower
+  reversal puts the target less than a star image off.
+- `AlpacaTelescope(ra_rate_sign=-1)` is the setting for a mount with the other convention (sent and read back
+  with the other sign, so the readback check still passes).
+- Simulated: two new faults that the readback cannot see, `rate_sign_flipped` and `tracking_stalled`, are
+  caught after the third and the second picture; also with simulated pictures that are really plate-solved
+  (`tests/test_tracking_check.py`).
+- On the ASCOM simulators, through the real Alpaca connection (pictures drawn where the simulated mount says it
+  points, then plate-solved): for a target moving 0.5"/s east, six pictures confirm the tracking with the ASCOM
+  sign; told to use the opposite sign, the sequence stops with "as if the RA rate had the opposite sign" while the
+  rate readback matched (`pytest --run-sim`, 13 of 13 simulator tests pass).
+- E4 re-run: every outcome identical; the 228 completed guarded sequences gained the "tracking confirmed" step.
+
 ## Still open before real hardware
 
-- The sign of the RA rate offset checked on the sky (bright star or known asteroid); simulators cannot show it.
+- The RA-rate sign of the real mount: the first sequence on a moving target over a star field (for example
+  0.5"/s) shows "tracking confirmed", or stops with "as if the RA rate had the opposite sign" (then set
+  `ra_rate_sign=-1` and run it again). A simulator only shows its own convention.
 - A slew-path check (most mounts choose their own path); the mount's firmware limits must be set.
 - Hardware-level protection beyond the software watchdog (review C2): the mount's firmware limits, and a roof
   controller that parks and closes when the computer, its power or the network dies.
-- A plate solver for the pictures (they carry only the mount's pointing, so `solved=False` and the safety layer
-  stops a sequence after repeated unsolved frames).
-- Real site, camera and filter settings (road step 3), and a camera whose start times have sub-second precision
+- Plate solving of a real camera's pictures: `PlateSolvingTelescope` solves every picture (with ASTAP first when
+  the mount is more than about 2 arcmin off), so far on simulated pictures; Gaia reference stars for real fields
+  still have to be wired into the loop.
+- Real site, camera and filter settings (road step 3; the owner's Celestron C8 on an Advanced VX: `docs/MY_TELESCOPE.md`), and a camera whose start times have sub-second precision
   with a synchronised clock (NTP or GPS).
 - The official `alpyca` client was not adopted: the hand-written client is now tested against the simulators
   and needs no extra install.

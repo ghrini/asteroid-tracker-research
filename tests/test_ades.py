@@ -14,6 +14,8 @@ OFFICIAL_SAMPLE = """# version=2022
 ! name A.N. Astronomer
 # telescope
 ! aperture 2.4
+! design Reflector
+! detector WFC3/UVIS
 # observers
 ! name A.N. Astronomer
 # measurers
@@ -59,8 +61,11 @@ def test_rows_and_psv_round_trip_through_the_checker():
     rows = ades.tracklet_rows(cands, members, stn="I41")
     assert list(rows["trkSub"].unique()) == ["T000000"] and len(rows) == 3
     assert rows["obsTime"].is_monotonic_increasing and (rows["band"] == "r").all()
+    # the alert's jd is the start of the 30 s exposure; ADES gets the middle
+    assert rows["obsTime"].iloc[0] == ades.jd_to_iso(cands["jd"].iloc[0] + 15.0 / 86400.0)
     text = ades.to_psv(rows, mpc_code="I41", submitter="Test Submitter", observers="Test Observer",
-                       measurers="Test Measurer", comment_lines=("offline format test",))
+                       measurers="Test Measurer", comment_lines=("offline format test",),
+                       telescope=ades.ZTF_TELESCOPE)
     assert ades.validate_psv(text) == []
     assert text.startswith("# version=2022\n# observatory\n! mpcCode I41")
     assert "trkSub" in text and "T000000" in text and "2461000" not in text
@@ -97,8 +102,27 @@ def test_checker_flags_wrong_field_count_and_mag_without_band():
     cands, members = cands_and_members()
     rows = ades.tracklet_rows(cands, members, stn="I41")
     rows["band"] = ""
-    text = ades.to_psv(rows, "I41", "S", "O", "M")
+    text = ades.to_psv(rows, "I41", "S", "O", "M", telescope=ades.ZTF_TELESCOPE)
     assert any("without band" in e for e in ades.validate_psv(text))
+
+
+def test_a_submission_needs_a_telescope_block_with_design_aperture_and_detector():
+    """The official validator for submissions (valsubmit) requires it; review item M7."""
+    cands, members = cands_and_members()
+    rows = ades.tracklet_rows(cands, members, stn="I41")
+    assert "missing header block '# telescope'" in ades.validate_psv(ades.to_psv(rows, "I41", "S", "O", "M"))
+    no_design = OFFICIAL_SAMPLE.replace("! design Reflector\n", "")
+    assert ades.validate_psv(no_design) == ["telescope block needs '! design ...'"]
+
+
+def test_the_telescope_block_is_written_in_the_official_form():
+    c8 = ades.celestron_c8(reducer=True, pixel_scale_arcsec=0.6066, array_size="3008x3008")
+    assert c8.lines() == ["# telescope", "! name Celestron C8", "! design Schmidt-Cassegrain", "! aperture 0.203",
+                          "! detector CMOS", "! fRatio 6.3", "! arraySize 3008x3008", "! pixelScale 0.6066"]
+    assert ades.Telescope("Reflector", 12.3456789, "CCD").lines()[2] == "! aperture 12.346"   # at most 6 characters
+    with pytest.raises(ValueError):
+        ades.Telescope("Reflector", 0.0, "CCD").lines()
+    assert "! design simulated" in ades.SIMULATED_TELESCOPE.lines()
 
 
 def test_empty_input_reports_problems_instead_of_crashing():

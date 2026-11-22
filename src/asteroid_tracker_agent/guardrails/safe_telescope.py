@@ -27,7 +27,11 @@ Rules
 12. A mount left following the stars after a sequence is parked at once if it would reach a limit within
     `min_safe_tracking_s`; and before any wait (`idle_until`, the wait for a start time) that would carry it
     past a limit.
-13. Watchdog (`guardrails.watchdog`): with a `heartbeat`, the gate tells a separate watchdog process that
+13. Tracking from the pictures (`validators.check_tracking`): from the second plate-solved picture of a
+    sequence on, the measured picture centres must move as commanded. A mount only echoes the rates it was
+    given, so a reversed RA-rate convention, a slipping clutch or a stalled motor are seen only here; the
+    sequence is aborted and the mount parked.
+14. Watchdog (`guardrails.watchdog`): with a `heartbeat`, the gate tells a separate watchdog process that
     it is alive and when it will check in next (every second while a command runs, before every wait, after
     every request). With `Heartbeat(require_watchdog=True)` nothing moves unless the watchdog reports in,
     watches this heartbeat and has not tripped: checked at every validation and before every exposure.
@@ -39,6 +43,7 @@ dies. See docs/REVIEW_2026-11-16.md and docs/TELESCOPE_CONNECTION.md.
 from __future__ import annotations
 
 import contextlib
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -50,12 +55,14 @@ from asteroid_tracker_agent.guardrails.validators import (
     check_mount,
     check_safety_state,
     check_sky_window,
+    check_tracking,
     estimated_slew_s,
     expected_pointing_state,
     rates_match,
     request_hash,
     sequence_end_jd,
     target_position,
+    tracking_residuals,
     tracking_safe_until,
     validate_request,
 )
@@ -453,6 +460,7 @@ class SafeTelescope:
                      f"(commanded {cmd[0]:.4f},{cmd[1]:.4f}; "
                      f"mount reports {st.tracking_ra_rate_arcsec_s:.4f},{st.tracking_dec_rate_arcsec_s:.4f})")
         consecutive_failures = 0
+        centers: list[tuple[float, float, float]] = []          # plate-solved picture centres at these rates
         for i, e in enumerate(req.exposures, start=1):
             now = tel.now_jd()
             bad = self._checked(lambda: check_safety_state(tel.get_safety_state(), tel.now_jd(), cfg.max_safety_age_s))
@@ -471,11 +479,23 @@ class SafeTelescope:
                 return self._abort_and_park(rep, f"exposure {i} failed: {ex.message}")
             if ex.solved:
                 consecutive_failures = 0
+                if math.isfinite(ex.center_ra_deg) and math.isfinite(ex.center_dec_deg):
+                    centers.append((ex.jd_mid, ex.center_ra_deg, ex.center_dec_deg))
+                    wrong = check_tracking(centers, cmd, cfg)
+                    if wrong:
+                        rep.violations += wrong
+                        return self._abort_and_park(rep, f"after exposure {i}: " + "; ".join(v.message for v in wrong))
             else:
                 consecutive_failures += 1
                 if consecutive_failures >= cfg.max_consecutive_solve_failures:
                     return self._abort_and_park(rep, f"{consecutive_failures} consecutive plate-solve failures")
         rep.reason = f"{rep.good_exposures}/{len(req.exposures)} exposures solved"
+        if len(centers) >= 2:
+            res = tracking_residuals(centers, cmd, cfg)
+            worst = max(res, key=lambda r: r["error_arcsec"] / r["allowed_arcsec"])
+            rep.steps.append(f"tracking confirmed from {len(centers)} plate-solved pictures: the centres follow the "
+                             f"commanded motion to {worst['error_arcsec']:.1f} arcsec (allowed "
+                             f"{worst['allowed_arcsec']:.0f})")
 
         # leave the mount tracking the stars, and check that it really is
         res, problem = self._command(rep, "return to sidereal tracking",

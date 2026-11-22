@@ -335,6 +335,20 @@ def test_fault_wrong_pointing_state_stops_before_any_exposure():
     assert rep.exposures == []
 
 
+@pytest.mark.parametrize("kind, after, says", [
+    ("rate_sign_flipped", 3, "RA rate had the opposite sign"),
+    ("tracking_stalled", 2, "not following the sky"),
+])
+def test_faults_only_the_pictures_show_stop_the_sequence(kind, after, says):
+    """The mount echoes the commanded rates (the readback passes) but moves the wrong way or not at all; the
+    plate-solved picture centres show it (tests/test_tracking_check.py has the details)."""
+    exposures = tuple(Exposure(30.0, "r") for _ in range(5))
+    sim, safe, req = make_world([Fault(kind, start_command=1)], truth_rate=(0.1, 0.05), exposures=exposures)
+    rep = run(safe, req)
+    assert_safely_stopped(sim, rep, says)
+    assert len(rep.exposures) == after and "tracking_wrong" in codes(rep.violations)
+
+
 def test_emergency_stop_works_even_during_a_communications_fault():
     sim, safe, req = make_world([Fault("comms_timeout", start_command=1, duration=50)])
     sim.unpark()  # op 1 times out

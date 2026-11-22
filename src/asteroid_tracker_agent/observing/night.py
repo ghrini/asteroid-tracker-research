@@ -9,6 +9,7 @@
    - A field about to cross the meridian (German mount): its visit starts after the meridian flip
      (`validators.mount_safe_start`), so the mount never follows it into the pier.
    - Supervised mode lives in the gate (`SafeTelescope(approver=...)`): a refused visit is just skipped.
+   - A mount that does not follow the commanded motion (seen in the plate-solved pictures): the night stops.
    - A gate that requires a watchdog (`guardrails.watchdog`) and has none, or whose watchdog had to park the
      mount: the night stops (a person should look first).
    At the end (or when stopped) the mount is parked.
@@ -68,6 +69,7 @@ class NightConfig:
     weather_wait_s: float = 600.0           # how long to wait before asking again after bad weather
     position_uncertainty_arcsec: float = 60.0
     station: str = "XXX"
+    telescope: ades.Telescope = ades.SIMULATED_TELESCOPE   # for the reports: what takes the pictures
 
 
 @dataclass(frozen=True)
@@ -189,7 +191,7 @@ def run_night(safe: SafeTelescope, fields: list[Field], catalog_for: CatalogFor,
                 if (start - now) * 86400.0 > safe.cfg.max_wait_for_start_s - 60.0:
                     safe.idle_until(start - 60.0 / 86400.0)
                 res = observe_and_measure(safe, req, catalog_for, out / f.name / f"visit{number}", imaging_cfg,
-                                          cfg.station)
+                                          cfg.station, cfg.telescope)
                 codes = {v.code for v in res.report.violations}
                 status = "not_approved" if "not_approved" in codes else res.report.status
                 tr = res.sequence.tracklets if res.sequence is not None and len(res.sequence.tracklets) else pd.DataFrame()
@@ -203,6 +205,10 @@ def run_night(safe: SafeTelescope, fields: list[Field], catalog_for: CatalogFor,
                         + (f" ({v.reason})" if status != "completed" else ""))
                 if "sun_up" in codes:                  # checked first: dawn ends the night, whatever the weather
                     ended, stop = "the Sun is up", True
+                    visits.append(v)
+                    break
+                if "tracking_wrong" in codes:          # a mount or driver fault: every later visit would fail too
+                    ended, stop = f"stopped: {res.report.reason}", True
                     visits.append(v)
                     break
                 problem = safe.watchdog_problem()
@@ -241,7 +247,7 @@ def run_night(safe: SafeTelescope, fields: list[Field], catalog_for: CatalogFor,
     if counts:
         say("identified: " + ", ".join(f"{n} {k}" for k, n in counts.items()))
     note({"event": "identification", "counts": counts})
-    outputs = write_night(objects, measurements, out, cfg.station)
+    outputs = write_night(objects, measurements, out, cfg.station, cfg.telescope)
     summary = {"ended": ended, "park_verified": end.park_verified, "fields": [asdict(f) for f in fields],
                "visits": [_plain(v) for v in visits],
                "objects": len(objects), "confirmed": int((objects["status"] == "confirmed").sum()) if len(objects) else 0,
@@ -328,7 +334,8 @@ def identify_objects(objects: pd.DataFrame, measurements: pd.DataFrame, known: K
     return objects.merge(ident, on="object", how="left")
 
 
-def write_night(objects: pd.DataFrame, measurements: pd.DataFrame, out: Path, station: str = "XXX") -> dict:
+def write_night(objects: pd.DataFrame, measurements: pd.DataFrame, out: Path, station: str = "XXX",
+                telescope: ades.Telescope = ades.SIMULATED_TELESCOPE) -> dict:
     """objects.csv, measurements.csv and a TEST-only ADES file of the confirmed objects (with the designation
     of the objects identified as "known")."""
     if "identification" not in objects:
@@ -361,7 +368,7 @@ def write_night(objects: pd.DataFrame, measurements: pd.DataFrame, out: Path, st
         prov = dict(zip(known["object"], known["provID"].fillna(""), strict=True))
         rows.insert(0, "provID", [prov.get(trk.get(t, ""), "") for t in rows["trkSub"]])
         rows.insert(0, "permID", [perm.get(trk.get(t, ""), "") for t in rows["trkSub"]])
-    psv = ades.to_psv(rows, station, "TEST ONLY", "TEST ONLY", "TEST ONLY",
+    psv = ades.to_psv(rows, station, "TEST ONLY", "TEST ONLY", "TEST ONLY", telescope=telescope,
                       comment_lines=("TEST FILE generated offline; not submitted; review before any use",))
     (out / "report.psv").write_text(psv, encoding="utf-8")
     return {"objects_file": str(out / "objects.csv"), "ades_rows": len(rows), "ades_problems": ades.validate_psv(psv)}

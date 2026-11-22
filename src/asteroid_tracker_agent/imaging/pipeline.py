@@ -230,14 +230,15 @@ def ades_rows(tracklets: pd.DataFrame, stn: str = "XXX", ast_cat: str = "Gaia3",
 
 
 def write_outputs(result: SequenceResult, out_dir: str | Path, stn: str = "XXX", observer: str = "TEST ONLY",
-                  ast_cat: str = "Gaia3") -> dict:
-    """measurements.csv for any software, report.psv in ADES form (test only), problems.txt."""
+                  ast_cat: str = "Gaia3", telescope: ades.Telescope = ades.SIMULATED_TELESCOPE) -> dict:
+    """measurements.csv for any software, report.psv in ADES form (test only), problems.txt. `telescope` is what
+    took the pictures (the default says plainly that they are simulated)."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     table = measurement_table(result.tracklets)
     table.to_csv(out / "measurements.csv", index=False)
     rows = ades_rows(result.tracklets, stn, ast_cat)
-    psv = ades.to_psv(rows, stn, observer, observer, observer,
+    psv = ades.to_psv(rows, stn, observer, observer, observer, telescope=telescope,
                       comment_lines=("TEST FILE generated offline; not submitted; review before any use",))
     (out / "report.psv").write_text(psv, encoding="utf-8")
     (out / "problems.txt").write_text("\n".join(result.problems) + ("\n" if result.problems else ""), encoding="utf-8")

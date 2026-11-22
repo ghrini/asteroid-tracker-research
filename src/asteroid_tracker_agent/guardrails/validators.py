@@ -26,7 +26,11 @@ from asteroid_tracker_agent.interfaces.telescope import (
     TelescopeStatus,
 )
 from asteroid_tracker_agent.utils import astro
-from asteroid_tracker_agent.utils.geometry import angular_sep_arcsec, offset_to_sky
+from asteroid_tracker_agent.utils.geometry import (
+    angular_sep_arcsec,
+    offset_to_sky,
+    sky_offsets_arcsec,
+)
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,8 @@ class GuardrailConfig:
     max_pointing_error_arcsec: float = 120.0  # accepted error after a slew (checked by readback)
     rate_readback_tol_arcsec_s: float = 0.0005  # absolute floor for the tracking-rate readback check
     rate_readback_rel_tol: float = 0.02       # ... or this fraction of the commanded speed, if larger
+    tracking_tol_arcsec: float = 10.0         # plate-solved picture centres must follow the commanded motion to
+    tracking_rel_tol: float = 0.2             # within this, plus this fraction of the commanded displacement
     max_retries: int = 2                      # retries of a command that timed out
     max_consecutive_solve_failures: int = 2
     max_safety_age_s: float = 60.0            # an older safety reading counts as unreadable
@@ -372,6 +378,58 @@ def validate_request(req: ObservationRequest, now_jd: float, cfg: GuardrailConfi
     return v
 
 
+def tracking_residuals(centers: list[tuple[float, float, float]], rates: tuple[float, float],
+                       cfg: GuardrailConfig) -> list[dict]:
+    """For each picture after the first: how far its measured centre is from where the commanded motion puts it.
+
+    centers: (jd_mid, ra, dec) of plate-solved pictures taken at the same commanded rates (east, north; arcsec/s,
+    relative to the stars). Offsets are taken from the first picture, so a constant pointing error cancels."""
+    out = []
+    if len(centers) < 2:
+        return out
+    jd0, ra0, dec0 = centers[0]
+    for jd, ra, dec in centers[1:]:
+        dt = (jd - jd0) * 86400.0
+        me, mn = (float(v) for v in sky_offsets_arcsec(ra, dec, ra0, dec0))
+        pe, pn = rates[0] * dt, rates[1] * dt
+        out.append({"dt_s": dt, "measured": (me, mn), "commanded": (pe, pn), "dec_deg": dec0,
+                    "error_arcsec": math.hypot(me - pe, mn - pn),
+                    "allowed_arcsec": cfg.tracking_tol_arcsec + cfg.tracking_rel_tol * math.hypot(pe, pn)})
+    return out
+
+
+def _rate(x: float) -> str:
+    return f"{round(x, 4) + 0.0:+.4f}"                # no "-0.0000"
+
+
+def check_tracking(centers: list[tuple[float, float, float]], rates: tuple[float, float],
+                   cfg: GuardrailConfig) -> list[Violation]:
+    """The mount must really follow the commanded motion, as the plate-solved pictures show it. A mount only
+    echoes the rates it was given; a reversed RA-rate convention, a slipping clutch or a stalled motor show up
+    only in the pictures. Says which of these the pictures look like."""
+    res = tracking_residuals(centers, rates, cfg)
+    bad = [r for r in res if r["error_arcsec"] > r["allowed_arcsec"]]
+    if not bad:
+        return []
+    r = bad[-1]
+    (me, mn), (pe, pn), dt, tol = r["measured"], r["commanded"], r["dt_s"], r["allowed_arcsec"]
+    sidereal_e = -SIDEREAL_DEG_PER_DAY * 3600.0 / 86400.0 * math.cos(math.radians(r["dec_deg"])) * dt
+    if math.hypot(me + pe, mn - pn) <= tol:
+        why = ("the pictures move as if the RA rate had the opposite sign: the mount's RightAscensionRate "
+               "convention is the other way round (check it, then set AlpacaTelescope(ra_rate_sign=-1))")
+    elif math.hypot(me - pe, mn + pn) <= tol:
+        why = "the pictures move as if the Dec rate had the opposite sign"
+    elif math.hypot(me - sidereal_e, mn) <= tol + 0.05 * abs(sidereal_e):
+        why = ("the sky drifts through the pictures at the sidereal rate: the mount is not following the sky "
+               "although it reports tracking (stalled motor, slipping clutch)")
+    else:
+        why = (f"the pictures move at {_rate(me / dt)}, {_rate(mn / dt)} arcsec/s (east, north) instead of the "
+               f"commanded {_rate(rates[0])}, {_rate(rates[1])}")
+    return [Violation("tracking_wrong",
+                      f"the mount does not follow the commanded motion: after {dt:.0f} s the picture centre is "
+                      f"{r['error_arcsec']:.0f} arcsec from where it should be (allowed {tol:.0f}); {why}")]
+
+
 def rates_match(commanded: tuple[float, float], reported: tuple[float, float], cfg: GuardrailConfig) -> bool:
     """Tracking-rate readback check, relative to the commanded speed with a small absolute floor, so that a
     mount ignoring a slow rate (for example reporting 0 for a commanded 0.009 arcsec/s) is still caught."""
@@ -398,6 +456,7 @@ __all__ = [
     "check_sky_window",
     "check_slew",
     "check_timing",
+    "check_tracking",
     "check_trajectory",
     "check_uncertainty",
     "estimated_slew_s",
@@ -408,6 +467,7 @@ __all__ = [
     "request_hash",
     "sequence_end_jd",
     "target_position",
+    "tracking_residuals",
     "tracking_safe_until",
     "validate_request",
 ]

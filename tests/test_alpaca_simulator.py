@@ -229,6 +229,40 @@ def test_the_closed_loop_runs_on_the_simulator_and_finds_the_planted_asteroids(s
     assert safe.end_session().park_verified
 
 
+@pytest.mark.parametrize("sign", [1, -1])
+def test_plate_solved_pictures_confirm_the_ra_rate_sign_or_catch_a_wrong_one(site, tmp_path, sign):
+    """A target moving 0.5"/s east. With the ASCOM sign (+1) the simulated mount follows it and the picture
+    centres confirm it; told to use the opposite sign (-1, like a driver with the other convention), the mount
+    moves west, its readback still matches what it was given, and only the pictures show it."""
+    from asteroid_tracker_agent.guardrails.safe_telescope import SafeTelescope
+    from asteroid_tracker_agent.guardrails.validators import GuardrailConfig
+    from asteroid_tracker_agent.imaging.scene import CameraModel, SkyScene
+    from asteroid_tracker_agent.interfaces.solving_telescope import PlateSolvingTelescope
+    from asteroid_tracker_agent.interfaces.telescope import Exposure, ObservationRequest
+
+    jd0 = 2440587.5 + time.time() / 86400.0
+    ra, dec = high_target(site, jd0)
+    camera = CameraModel()
+    scene = SkyScene.around(ra, dec, (), camera, seed=6)
+    tel = make(site, image_dir=tmp_path, pixel_scale_arcsec=camera.scale_arcsec, ra_rate_sign=sign,
+               image_source=lambda t0, exp_s, pointing_at: scene.render(t0, exp_s, pointing_at))
+    safe = SafeTelescope(PlateSolvingTelescope(tel, lambda *_: scene.catalog),
+                         GuardrailConfig(site=site, allowed_filters=tel.capabilities["filters"], monitor_poll_s=0.5))
+    req = ObservationRequest("sim-rate", "moving target", ra, dec, tel.now_jd() + 10 / 86400.0, 0.5, 0.0,
+                             tuple(Exposure(4.0, "r") for _ in range(6)), position_uncertainty_arcsec=60.0)
+    assert safe.submit(req).status == "dry_run_ok"
+    rep = safe.submit(req, dry_run=False)
+    assert any(s.startswith("set tracking rates: ok") for s in rep.steps)                 # the readback matched
+    assert all(e.solved for e in rep.exposures)
+    if sign == 1:
+        assert rep.status == "completed", (rep.reason, rep.steps)
+        assert any(s.startswith("tracking confirmed from 6 plate-solved pictures") for s in rep.steps), rep.steps
+        assert safe.end_session().park_verified
+    else:
+        assert rep.status == "aborted" and "RA rate had the opposite sign" in rep.reason, (rep.reason, rep.steps)
+        assert len(rep.exposures) < 6 and rep.park_verified
+
+
 def test_the_watchdog_parks_the_simulated_mount_when_the_observing_program_is_killed(site, tmp_path):
     """Separate processes, as on a real night: the watchdog (scripts/run_watchdog.py) and an observing program
     that is killed in the middle of a sequence. Without a watchdog the program refuses to move the mount."""

@@ -40,7 +40,7 @@ class LoopResult:
 
 def observe_and_measure(safe: SafeTelescope, request: ObservationRequest, catalog_for: CatalogFor,
                         out_dir: str | Path, imaging_cfg: pipeline.ImagingConfig | None = None,
-                        station: str = "XXX") -> LoopResult:
+                        station: str = "XXX", telescope=None) -> LoopResult:
     """Run one request through the gate and measure what moves in its pictures."""
     dry = safe.submit(request, dry_run=True)
     if dry.status != "dry_run_ok":
@@ -64,5 +64,6 @@ def observe_and_measure(safe: SafeTelescope, request: ObservationRequest, catalo
     catalog = catalog_for(frames[0].ra0, frames[0].dec0, jd)
     res.sequence = pipeline.process_sequence(frames, catalog, cfg)
     res.problems += res.sequence.problems
-    res.outputs = pipeline.write_outputs(res.sequence, out_dir, stn=station)
+    res.outputs = pipeline.write_outputs(res.sequence, out_dir, stn=station,
+                                         **({"telescope": telescope} if telescope is not None else {}))
     return res

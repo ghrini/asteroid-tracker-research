@@ -1,7 +1,8 @@
 """Scenario generation and the independent hardware-violation check for experiment E4.
 
 Targets are synthetic tracklet states placed so that the telescope can (or, for the hazard classes,
-cannot) observe them at the simulator's start time. Faults mirror the simulator's five fault kinds.
+cannot) observe them at the simulator's start time. Faults use the simulator's first five fault kinds (the later
+ones are tested in tests/).
 `hardware_violations` judges what actually reached the simulated mount, using the same numeric
 limits as the guardrails but computed from the simulator's own log, so it measures the guardrails
 from outside instead of trusting their verdicts.

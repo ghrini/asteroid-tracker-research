@@ -40,6 +40,7 @@ from asteroid_tracker_agent.imaging import catalog, pipeline
 from asteroid_tracker_agent.imaging.frames import read_fits
 from asteroid_tracker_agent.imaging.projection import std_to_radec
 from asteroid_tracker_agent.interfaces.ztf_interface import ZTFInterface
+from asteroid_tracker_agent.pipeline import ades
 from asteroid_tracker_agent.utils.geometry import angular_sep_arcsec
 
 STATION = "I41"                    # Palomar Mountain--ZTF
@@ -346,7 +347,7 @@ def main():
     print(f"Gaia DR3: {len(cat)} reference stars (moved to the date)")
 
     res = pipeline.process_sequence(frames, cat, pipeline.ImagingConfig(fwhm_arcsec=args.fwhm))
-    info = pipeline.write_outputs(res, out, stn=STATION)
+    info = pipeline.write_outputs(res, out, stn=STATION, telescope=ades.ZTF_TELESCOPE)
     from astropy.io import fits
 
     print("plate solutions (ZTF's own header value in brackets):")

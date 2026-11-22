@@ -39,7 +39,8 @@ Commands
 Units: RA in hours, Dec in degrees. ASCOM RightAscensionRate is an offset from sidereal in RA seconds per
 sidereal second; DeclinationRate is arcsec per SI second. Our interface uses on-sky arcsec per SI second.
 Mount limits and the watchdog live in the safety layer (`guardrails/`). Still open before real hardware
-(docs/TELESCOPE_CONNECTION.md): the sign of the RA rate offset checked on the sky, and a blind plate solver.
+(docs/TELESCOPE_CONNECTION.md): the real mount's RA-rate sign (the safety layer checks it from the plate-solved
+pictures; `ra_rate_sign` sets it), and a blind plate solver.
 """
 from __future__ import annotations
 
@@ -196,7 +197,7 @@ class AlpacaTelescope(TelescopeInterface):
                  park_retries: int = 1, max_site_error_m: float = 2000.0, max_height_error_m: float = 300.0,
                  max_clock_error_s: float = 5.0, max_sidereal_error_s: float = 30.0,
                  max_altaz_error_arcmin: float = 10.0, reslew_arcsec: float = 10.0, max_reslews: int = 1,
-                 pier_west_looks_east: bool = True):
+                 pier_west_looks_east: bool = True, ra_rate_sign: int = 1):
         """
         site: the observatory site the safety checks use. Required, unless `use_mount_site=True` (then the
             mount's own site is adopted at connect, which trusts the mount's configuration).
@@ -216,7 +217,12 @@ class AlpacaTelescope(TelescopeInterface):
         pier_west_looks_east: how the mount's SideOfPier maps to the way a German mount looks. ASCOM defines
             pierWest as "through the pole, looking east" (northern hemisphere); check it on the first daylight
             test (covers on) by slewing to targets east and west of the meridian and reading the status.
+        ra_rate_sign: +1 follows the ASCOM definition of RightAscensionRate; -1 for a mount or driver that uses
+            the opposite sign. The safety layer sees a wrong sign in the plate-solved pictures (the sequence is
+            stopped with a message saying so); the readback cannot show it, since a mount echoes what it was given.
         """
+        if ra_rate_sign not in (1, -1):
+            raise ValueError("ra_rate_sign must be +1 or -1")
         self.base = base_url.rstrip("/")
         self.t = f"{self.base}/api/v1/telescope/{telescope_no}"
         self.c = f"{self.base}/api/v1/camera/{camera_no}"
@@ -236,6 +242,7 @@ class AlpacaTelescope(TelescopeInterface):
         self.max_sidereal_error_s, self.max_altaz_error_arcmin = max_sidereal_error_s, max_altaz_error_arcmin
         self.reslew_arcsec, self.max_reslews = reslew_arcsec, max_reslews
         self.pier_west_looks_east = pier_west_looks_east
+        self.ra_rate_sign = ra_rate_sign
         self.mount_type: str | None = None  # from AlignmentMode at connect
         self._tid = 0
         self.ready = False                  # True only after a successful connect()
@@ -418,7 +425,7 @@ class AlpacaTelescope(TelescopeInterface):
             return self._unreadable_status()
         jd = self.now_jd()
         ra, dec_icrs = mount_to_icrs(ra_h * 15.0, dec, jd, self.frame)
-        east, north = ascom_to_sky_rates(ra_rate, dec_rate, dec)
+        east, north = ascom_to_sky_rates(ra_rate * self.ra_rate_sign, dec_rate, dec)
         return TelescopeStatus(ra, dec_icrs, tracking, east, north, parked, jd,
                                pointing_state=None if parked else self._pointing_state())
 
@@ -539,6 +546,7 @@ class AlpacaTelescope(TelescopeInterface):
         if dec is None:
             return CommandResult(False, "declination cannot be read")
         ra_r, dec_r = sky_rates_to_ascom(ra_rate_arcsec_s, dec_rate_arcsec_s, dec)
+        ra_r *= self.ra_rate_sign
         for path, field_name, value in (("rightascensionrate", "RightAscensionRate", ra_r),
                                         ("declinationrate", "DeclinationRate", dec_r)):
             ok, msg, _ = self._put(path, **{field_name: f"{value:.10f}"})

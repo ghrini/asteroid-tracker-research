@@ -2,11 +2,12 @@
 
 Uses the imaging chain's own detection and plate solution (`detect`, `astrometry.solve`) against a reference
 catalogue, starting from the header's rough pointing (the mount's), which may be off by up to about 2 arcmin.
-A picture without a header pointing needs a blind solver first (ASTAP or astrometry.net; not wired in).
+Further off, or without a header pointing, a blind solver finds the start first (`imaging/blind.py`, ASTAP;
+`solve_file(start=...)`, `PlateSolvingTelescope(blind=...)`).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -32,7 +33,9 @@ class SolveReport:
 
 def solve_frame(frame: Frame, catalog: pd.DataFrame, fwhm_arcsec: float = 2.5,
                 detect_cfg: DetectConfig | None = None, solve_cfg: SolveConfig | None = None,
-                max_rms_arcsec: float = 1.0) -> SolveReport:
+                max_rms_arcsec: float = 1.0, header: Frame | None = None) -> SolveReport:
+    """Fit `frame` against the catalogue, starting from its guess. The pointing error is measured against
+    `header` (default: the frame itself), e.g. the mount's pointing when a blind solve supplied the guess."""
     scale = float(np.sqrt(abs(np.linalg.det(frame.cd))))
     src = detect(frame.data, fwhm_arcsec / scale, detect_cfg)
     try:
@@ -44,16 +47,25 @@ def solve_frame(frame: Frame, catalog: pd.DataFrame, fwhm_arcsec: float = 2.5,
                            rms_arcsec=sol.rms_arcsec)
     ny, nx = frame.data.shape
     ra, dec = (float(v) for v in sol.pixel_to_radec((nx - 1) / 2.0, (ny - 1) / 2.0))
-    head_ra, head_dec = frame.guess_pixel_to_radec((nx - 1) / 2.0, (ny - 1) / 2.0)
+    head_ra, head_dec = (header or frame).guess_pixel_to_radec((nx - 1) / 2.0, (ny - 1) / 2.0)
     err = float(angular_sep_arcsec(ra, dec, float(head_ra), float(head_dec)))
     return SolveReport(True, f"plate solved: {sol.n_stars} stars, residual {sol.rms_arcsec:.2f} arcsec, "
                              f"mount pointing off by {err:.0f} arcsec", ra, dec, err, sol.n_stars, sol.rms_arcsec, sol)
 
 
-def solve_file(path: str | Path, catalog: pd.DataFrame, write_wcs: bool = True, **kw) -> SolveReport:
-    """Solve a FITS file; on success write the fitted linear WCS back into its header (PLTSOLVD = T)."""
+def solve_file(path: str | Path, catalog: pd.DataFrame, write_wcs: bool = True, start=None, **kw) -> SolveReport:
+    """Solve a FITS file; on success write the fitted linear WCS back into its header (PLTSOLVD = T).
+
+    start: a `blind.BlindSolution` to start from instead of the header pointing (its centre and linear map);
+    the pointing error is still measured against the header."""
     frame = read_fits(path)
-    rep = solve_frame(frame, catalog, **kw)
+    guess = frame
+    if start is not None:
+        ny, nx = frame.data.shape
+        guess = replace(frame, ra0=float(start.ra_deg), dec0=float(start.dec_deg),
+                        cd=frame.cd if start.cd is None else np.asarray(start.cd, float),
+                        crpix=((nx - 1) / 2.0, (ny - 1) / 2.0))
+    rep = solve_frame(guess, catalog, header=frame, **kw)
     if rep.solved and write_wcs:
         write_solution(path, rep.solution)
     return rep
