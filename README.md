@@ -1,8 +1,47 @@
 # Asteroid Tracker Agent
 
-Research project: does an LLM agent layer help **triage and report moving-object / near-Earth-asteroid candidates** better than a plain pipeline, and how reliable and safe is it? The plan is to evaluate on replayed ZTF data and a simulated telescope first; a real telescope is future work.
+Software that finds asteroids automatically with an amateur telescope: it points the telescope, takes pictures,
+finds what moves between them, checks which moving objects are known asteroids, and writes the measurements in the
+Minor Planet Center's (MPC) report format and as plain tables. It is also a research project on where AI language
+models help in such a pipeline and where plain, tested code must stay in charge.
 
-**Status (Phase 3, in progress):** the replay data layer, a blind non-LLM baseline (candidates, within-night and two-night linking), an LLM layer with budgets and audit logs, a tracklet-vetting agent, a safety-gated telescope interface with a fault-injecting simulator, a follow-up planner, and a picture-to-measurement chain (find dots, plate-solve, find movers, write CSV/ADES) exist and are tested offline. The imaging chain has been checked on synthetic pictures and on 39 real public ZTF pictures of known asteroids, where its positions agree with NASA JPL to 0.09 arcsec on average ([docs/IMAGING_REPORT.md](docs/IMAGING_REPORT.md)). The ASCOM Alpaca telescope connection is tested against the ASCOM simulators, and the safety layer knows the mount's limits (meridian and pier side of a German mount, hour angle, declination, zenith), and a separate watchdog process parks the mount if the observing program dies, hangs or lets the mount reach a limit ([docs/TELESCOPE_CONNECTION.md](docs/TELESCOPE_CONNECTION.md)), and the whole loop (request, safety gate, telescope, plate-solved pictures, moving objects, reports) runs end to end in simulation, including a whole automatic night with an optional operator approval step and a check of which objects are already known asteroids (JPL Small-Body Identification; 10 of 10 right on the real ZTF measurements) ([docs/CLOSED_LOOP.md](docs/CLOSED_LOOP.md)). Nothing here has touched real telescope hardware (the target is a Celestron C8 on an Advanced VX mount: [docs/MY_TELESCOPE.md](docs/MY_TELESCOPE.md)), and nothing is ever submitted to the MPC. An independent review and its fixes are in [docs/REVIEW_2026-11-16.md](docs/REVIEW_2026-11-16.md). See [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md) for the roadmap and [docs/RESEARCH_PROJECT_PLAN.md](docs/RESEARCH_PROJECT_PLAN.md) for the full plan. The evidence base is in [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
+The target instrument is a Celestron C8 (8-inch Schmidt-Cassegrain) on a Celestron Advanced VX mount, controlled
+from Windows through ASCOM Alpaca ([docs/MY_TELESCOPE.md](docs/MY_TELESCOPE.md)).
+
+> **Status: research software, not yet run on a real telescope.** Everything below was tested in simulation, on
+> public archive pictures from the ZTF sky survey, and against the ASCOM software simulators.
+> **Nothing is ever submitted to the MPC:** report files are marked TEST ONLY and a person must review and send them.
+
+## What works
+
+| Part | Tested result | Details |
+|---|---|---|
+| Finding asteroids in pictures: star detection, plate solving against Gaia DR3, moving-object detection, positions at mid-exposure | On 39 real ZTF pictures of known asteroids, positions 0.09" from NASA JPL's on average (worst 0.5") | [docs/IMAGING_REPORT.md](docs/IMAGING_REPORT.md) |
+| Blind plate solving with ASTAP when the mount's pointing is far off | Found simulated C8-sized pictures of a real star field 10' and 45' off, to 0.1", in 1-2 s | [docs/IMAGING_REPORT.md](docs/IMAGING_REPORT.md) |
+| Naming known asteroids before anything is called new (JPL Small-Body Identification) | 10 of 10 named correctly on real ZTF data; no false names in a control test | [docs/CLOSED_LOOP.md](docs/CLOSED_LOOP.md) |
+| Reports: CSV for any software, and the MPC's ADES format | ADES files pass the official IAU validator for submissions | [docs/CLOSED_LOOP.md](docs/CLOSED_LOOP.md) |
+| Telescope control through ASCOM Alpaca | Tested against the ASCOM Alpaca Simulators | [docs/TELESCOPE_CONNECTION.md](docs/TELESCOPE_CONNECTION.md) |
+| Safety layer: darkness, Moon, weather, altitude, the mount's meridian and pier limits, pointing and tracking checked from the pictures, optional operator approval | Zero limit violations across all simulated scenarios and injected faults | [docs/TELESCOPE_CONNECTION.md](docs/TELESCOPE_CONNECTION.md) |
+| Watchdog: a separate process parks the mount if the program crashes, hangs or lets the mount reach a limit | Parked the simulated mount within seconds of a killed or hung program | [docs/TELESCOPE_CONNECTION.md](docs/TELESCOPE_CONNECTION.md) |
+| A whole automatic night: fields, two visits each, weather waits, detection, naming, reports, park at dawn | 10 of 10 planted asteroids found and named in simulation | [docs/CLOSED_LOOP.md](docs/CLOSED_LOOP.md) |
+
+## Research findings
+
+- **E3: can a language model judge whether a detected track is a real asteroid?** Not well enough: at 5% false
+  accepts Gemini kept 82% of real tracks, a conventional trained model 99%. A negative result, reported as such
+  ([docs/PHASE3_AGENTS_REPORT.md](docs/PHASE3_AGENTS_REPORT.md)).
+- **E4: can an AI planner direct a telescope safely?** Only behind a deterministic safety layer: with it, zero limit
+  violations; without it, 14% of executions broke a limit. Let the model decide whether, when and how long; let
+  software compute where to point.
+- An independent review of the project and what was fixed after it: [docs/REVIEW_2026-11-16.md](docs/REVIEW_2026-11-16.md).
+  The roadmap: [docs/PROJECT_PHASES.md](docs/PROJECT_PHASES.md); the literature: [docs/LITERATURE_REVIEW.md](docs/LITERATURE_REVIEW.md).
+
+## Safety notice
+
+This software moves a telescope mount. It has not been used on real hardware. If you try it on your own equipment:
+start with a daylight test with the lens covers on, set the mount's own firmware limits (they remain the last line of
+protection if the computer, its power or the network fails), stay with the telescope, and use supervised mode, in
+which every move needs your yes. Provided under the MIT licence, without warranty of any kind.
 
 ## Quickstart (no Docker needed)
 
@@ -161,7 +200,7 @@ src/asteroid_tracker_agent/
     ztf_interface.py        # ZTF/IRSA queries (MOST, IBE) and downloads
     snapshots.py            # Scout + NEOCP snapshots
     telescope.py            # hardware contract: requests, results, abstract TelescopeInterface
-    sim_telescope.py        # simulated telescope with five injectable fault kinds (all experiments use this)
+    sim_telescope.py        # simulated telescope with eight injectable fault kinds (all experiments use this)
     alpaca_telescope.py     # ASCOM Alpaca backend: tested on the ASCOM simulators, NOT on real hardware
     omnisim.py              # helpers for tests and demos on the ASCOM Alpaca Simulators
     solving_telescope.py    # wrapper: plate-solves every picture a backend saves
@@ -169,11 +208,13 @@ src/asteroid_tracker_agent/
     validators.py           # pure checks: limits, altitude, Moon, Sun, rates, timing, quota
     safe_telescope.py       # the only way to move or expose: validate, dry run, execute once, fail closed
     approval.py             # supervised mode: an operator types yes before anything moves
+    watchdog.py             # heartbeat + a separate process that parks the mount when the program cannot
   llm/                      # model layer: Gemini client, budgets, audit log, schema validation, scripted fake
   triage/                   # tracklet vetting: case files, features, baselines, metrics, prompts, agent
   followup/                 # follow-up planners (deterministic and LLM), scenarios, guarded/unguarded runner
   imaging/                  # pictures -> asteroid positions: detection, Gaia plate solution, movers, CSV/ADES (tested on ZTF)
-                            #   scene.py draws simulated pictures; solver.py plate-solves one picture
+                            #   scene.py draws simulated pictures; solver.py plate-solves one picture;
+                            #   blind.py finds far-off pointings with ASTAP
   observing/loop.py         # the closed loop: request -> safety gate -> pictures -> movers -> reports
   observing/night.py        # a night: choose fields, visit twice, measure, link, report, park
   observing/known.py        # which objects are known asteroids (JPL sb_ident or simulation)
@@ -185,7 +226,7 @@ src/asteroid_tracker_agent/
 scripts/                    # command-line entry points
 tests/                      # pytest suite (offline by default)
 trials_agent/               # throwaway experiments, incl. replay_prototype.py
-docs/                       # plans, phases, literature review
+docs/                       # reports, plans, literature review; PROJECT_BRIEF.md is a one-file summary
 runs/                       # experiment outputs (gitignored)
 data/                       # downloads and snapshots (gitignored)
 ```
